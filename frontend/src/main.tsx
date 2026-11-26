@@ -485,11 +485,6 @@ function App() {
       fields: [
         field("name", "アプリ名", a?.name, true),
         field("package_name", "パッケージ名", a?.package_name),
-        field(
-          "current_version",
-          "現在のバージョン（例: 1.2.0）",
-          a?.current_version,
-        ),
         field("description", "説明", a?.description, false, "textarea"),
       ],
       submit: async (v) => {
@@ -568,7 +563,7 @@ function App() {
           options: methods,
         },
         field("runner_name", "実行ツール（Maestro など）"),
-        field("app_version", "アプリのバージョン", current?.current_version),
+        field("app_version", "アプリのバージョン"),
         field("device_name", "端末名"),
         field("android_version", "Android版"),
         field("executed_by", "実行者"),
@@ -706,8 +701,40 @@ function App() {
           </div>
         )}
         <section className="content">
-          {tab === "docs" ? (
-            <Docs />
+          <div className="heading">
+            <div>
+              <p className="eyebrow">TEST MANAGEMENT</p>
+              <h1>{current?.name || "テスト台帳へようこそ"}</h1>
+              {current?.package_name && (
+                <p className="package-name">{current.package_name}</p>
+              )}
+              <p className="muted">
+                {current?.description ||
+                  "テスト結果と証跡をまとめて、品質の変化を追いかける。"}
+              </p>
+            </div>
+            {current && (
+              <div className="heading-actions">
+                <button disabled={busy} onClick={() => editApp(current)}>
+                  アプリ情報を編集
+                </button>
+                <button
+                  className="primary"
+                  disabled={busy || !active.length}
+                  onClick={addRun}
+                >
+                  ＋ テスト実行を作成
+                </button>
+              </div>
+            )}
+          </div>
+          {!appID ? (
+            <div className="empty">
+              <h2>最初のアプリを登録しましょう</h2>
+              <p>
+                左の「アプリを追加」から、テスト対象のアプリを登録できます。
+              </p>
+            </div>
           ) : (
             <>
               <div className="heading">
