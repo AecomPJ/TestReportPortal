@@ -701,56 +701,16 @@ function App() {
           </div>
         )}
         <section className="content">
-          <div className="heading">
-            <div>
-              <p className="eyebrow">TEST MANAGEMENT</p>
-              <h1>{current?.name || "テスト台帳へようこそ"}</h1>
-              {current?.package_name && (
-                <p className="package-name">{current.package_name}</p>
-              )}
-              <p className="muted">
-                {current?.description ||
-                  "テスト結果と証跡をまとめて、品質の変化を追いかける。"}
-              </p>
-            </div>
-            {current && (
-              <div className="heading-actions">
-                <button disabled={busy} onClick={() => editApp(current)}>
-                  アプリ情報を編集
-                </button>
-                <button
-                  className="primary"
-                  disabled={busy || !active.length}
-                  onClick={addRun}
-                >
-                  ＋ テスト実行を作成
-                </button>
-              </div>
-            )}
-          </div>
-          {!appID ? (
-            <div className="empty">
-              <h2>最初のアプリを登録しましょう</h2>
-              <p>
-                左の「アプリを追加」から、テスト対象のアプリを登録できます。
-              </p>
-            </div>
+          {tab === "docs" ? (
+            <Docs />
           ) : (
             <>
               <div className="heading">
                 <div>
                   <p className="eyebrow">TEST MANAGEMENT</p>
                   <h1>{current?.name || "テスト台帳へようこそ"}</h1>
-                  {(current?.package_name || current?.current_version) && (
-                    <p className="package-name">
-                      {[
-                        current.package_name,
-                        current.current_version &&
-                          `v${current.current_version}`,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
+                  {current?.package_name && (
+                    <p className="package-name">{current.package_name}</p>
                   )}
                   <p className="muted">
                     {current?.description ||
