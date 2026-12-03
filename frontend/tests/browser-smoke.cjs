@@ -1,4 +1,5 @@
 const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
 (async () => {
   const output = require("path").resolve(__dirname, "../../.local");
   require("fs").mkdirSync(output, { recursive: true });
@@ -16,6 +17,32 @@ const { chromium } = require("playwright");
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  const checkDocs = async () => {
+    await page
+      .getByRole("button", { name: "? ドキュメント", exact: true })
+      .click();
+    await page.locator(".docs .doc-body h1").waitFor();
+    for (const title of ["利用ガイド", "テストの基礎知識"]) {
+      await page.getByRole("button", { name: title, exact: true }).click();
+      await page
+        .locator(".doc-body")
+        .getByRole("heading", { level: 1, name: new RegExp(title) })
+        .waitFor();
+    }
+    assert.equal(await page.locator(".heading").count(), 0);
+    assert.equal(
+      await page.getByRole("heading", { name: "最初のアプリを登録しましょう" }).count(),
+      0,
+    );
+  };
+  // Exercise the no-app state without relying on an empty database.
+  await page.route("**/api/apps", (route) => route.fulfill({ json: [] }));
+  await page.goto(process.env.LEDGER_URL || "http://127.0.0.1:3000");
+  await page.getByRole("heading", { name: "最初のアプリを登録しましょう" }).waitFor();
+  await checkDocs();
+  await page.getByRole("button", { name: /テスト一覧/ }).click();
+  await page.getByRole("heading", { name: "最初のアプリを登録しましょう" }).waitFor();
+  await page.unroute("**/api/apps");
   await page.goto(process.env.LEDGER_URL || "http://127.0.0.1:3000");
   await page.getByRole("button", { name: "＋ アプリを追加" }).click();
   let dialog = page.getByRole("dialog");
@@ -27,12 +54,21 @@ const { chromium } = require("playwright");
   dialog = page.getByRole("dialog");
   const renamed = "UI検証（編集後） " + Date.now();
   await dialog.getByLabel("アプリ名").fill(renamed);
-  await dialog.getByLabel("現在のバージョン").fill("1.0.0");
   await dialog.getByLabel("説明").fill("編集UIの確認");
   await dialog.getByRole("button", { name: "保存する" }).click();
   await dialog.waitFor({ state: "detached" });
   await page.getByRole("heading", { level: 1, name: renamed }).waitFor();
   await page.getByText("編集UIの確認").waitFor();
+  await checkDocs();
+  for (const tabName of [/テスト一覧/, /実行履歴/]) {
+    await page.getByRole("button", { name: tabName }).click();
+    await page.getByRole("heading", { level: 1, name: renamed }).waitFor();
+    assert.equal(await page.locator(".heading").count(), 1);
+    for (const name of ["アプリ情報を編集", "＋ テスト実行を作成"]) {
+      assert.equal(await page.getByRole("button", { name, exact: true }).count(), 1);
+    }
+  }
+  await page.getByRole("button", { name: /テスト一覧/ }).click();
   await page.getByRole("button", { name: "＋ テスト項目を追加" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("識別子").fill("UI-001");
@@ -44,9 +80,7 @@ const { chromium } = require("playwright");
   await dialog.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "＋ テスト実行を作成" }).click();
   dialog = page.getByRole("dialog");
-  const version = dialog.getByLabel("アプリのバージョン");
-  if ((await version.inputValue()) !== "1.0.0")
-    throw Error("アプリ情報のバージョンが実行作成フォームに引き継がれていません");
+  await dialog.getByLabel("アプリのバージョン").fill("1.0.0");
   await dialog.getByLabel("端末名").fill("Pixel 9");
   await dialog.getByLabel("実行者").fill("UI検証");
   await dialog.getByRole("button", { name: "保存する" }).click();
@@ -179,7 +213,7 @@ const { chromium } = require("playwright");
     throw Error("Mobile page overflow");
   if (errors.length) throw Error(errors.join("\n"));
   console.log(
-    "PASS: UI app/case/run registration, result edit, history, recent comparison, CSV export/import, mobile layout; no browser errors",
+    "PASS: documentation with/without an app, unique management headings/actions, UI app/case/run registration, result edit, history, recent comparison, CSV export/import, mobile layout; no browser errors",
   );
   await browser.close();
 })().catch((e) => {
