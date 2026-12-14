@@ -496,6 +496,8 @@ function App() {
     [status, Status] = useState(""),
     [method, Method] = useState(""),
     [date, DateFilter] = useState(""),
+    [device, Device] = useState(""),
+    [osVersion, OSVersion] = useState(""),
     [inactive, Inactive] = useState(false),
     [resultStatus, ResultStatus] = useState(""),
     [error, ErrorMsg] = useState(""),
@@ -550,6 +552,11 @@ function App() {
       previous?.focus();
     };
   }, [modal, history, past, importing, busy, importBusy]);
+  // Device names and OS versions differ per app, so a choice from another app would hide every run.
+  useEffect(() => {
+    Device("");
+    OSVersion("");
+  }, [appID]);
   const current = apps.find((a) => a.id === appID),
     active = cases.filter((c) => c.is_active);
   async function act(fn: () => Promise<void>) {
@@ -747,8 +754,16 @@ function App() {
   const shownRuns = runs.filter(
     (r) =>
       (!method || r.run_type === method) &&
-      (!date || new Date(r.started_at).toLocaleDateString("sv-SE") === date),
+      (!date || new Date(r.started_at).toLocaleDateString("sv-SE") === date) &&
+      (!device || (r.device_name || "") === device) &&
+      (!osVersion || (r.android_version || "") === osVersion),
   );
+  const distinct = (key: string) =>
+    [...new Set(runs.map((r) => (r[key] || "") as string))].sort((a, b) =>
+      a.localeCompare(b, "ja", { numeric: true }),
+    );
+  const deviceNames = distinct("device_name"),
+    osVersions = distinct("android_version");
   const runResults: Row[] = (run?.results || []).filter(
     (r: Row) => !resultStatus || r.status === resultStatus,
   );
@@ -756,7 +771,10 @@ function App() {
       visible,
       [appID, search, status, method, inactive].join("|"),
     ),
-    runPage = usePaged(shownRuns, [appID, method, date].join("|")),
+    runPage = usePaged(
+      shownRuns,
+      [appID, method, date, device, osVersion].join("|"),
+    ),
     resultPage = usePaged(runResults, [run?.id, resultStatus].join("|"));
   return (
     <div className="layout">
@@ -1135,6 +1153,30 @@ function App() {
                           {methods.map(([k, v]) => (
                             <option key={k} value={k}>
                               {v}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="端末名で絞り込み"
+                          value={device}
+                          onChange={(e) => Device(e.target.value)}
+                        >
+                          <option value="">すべての端末</option>
+                          {deviceNames.map((v) => (
+                            <option key={v} value={v}>
+                              {v || "端末未設定"}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Androidバージョンで絞り込み"
+                          value={osVersion}
+                          onChange={(e) => OSVersion(e.target.value)}
+                        >
+                          <option value="">すべてのAndroid</option>
+                          {osVersions.map((v) => (
+                            <option key={v} value={v}>
+                              {v ? `Android ${v}` : "バージョン未設定"}
                             </option>
                           ))}
                         </select>
