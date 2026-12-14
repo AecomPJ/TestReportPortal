@@ -145,6 +145,29 @@ function Steps({ text }: { text: string }) {
     </>
   );
 }
+// Manual vs automated must be told apart at a glance, so each gets its own icon and color.
+function MethodTag({ type }: { type: string }) {
+  if (type === "both")
+    return (
+      <span className="method-tags">
+        <MethodTag type="manual" />
+        <MethodTag type="automated" />
+      </span>
+    );
+  const manual = type === "manual";
+  return (
+    <span className={"method " + (manual ? "manual" : "automated")}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        {manual ? (
+          <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-5.5 6.5C2.5 11.5 5 10 8 10s5.5 1.5 5.5 4.5Z" />
+        ) : (
+          <path d="M9.5 1 3 9.2h4.3L6.5 15 13 6.8H8.7Z" />
+        )}
+      </svg>
+      {manual ? "手動" : "自動"}
+    </span>
+  );
+}
 function Badge({ status }: { status: string }) {
   return (
     <span className={"badge " + status}>
@@ -1018,13 +1041,9 @@ function App() {
                                 </td>
                                 <td>
                                   {c.category || "—"}
-                                  <small>
-                                    {c.test_type === "both"
-                                      ? "手動・自動"
-                                      : c.test_type === "manual"
-                                        ? "手動"
-                                        : "自動"}
-                                  </small>
+                                  <div className="method-line">
+                                    <MethodTag type={c.test_type} />
+                                  </div>
                                 </td>
                                 {[0, 1].map((i) => (
                                   <td key={i}>
@@ -1172,9 +1191,7 @@ function App() {
                                   </button>
                                 </td>
                                 <td>
-                                  <span className="pill">
-                                    {r.run_type === "manual" ? "手動" : "自動"}
-                                  </span>
+                                  <MethodTag type={r.run_type} />
                                 </td>
                                 <td>{stamp(r.started_at)}</td>
                                 <td>
@@ -1216,7 +1233,9 @@ function App() {
                       />
                       {run && (
                         <section className="run-detail">
-                          <h2>実行 #{run.id}</h2>
+                          <h2>
+                            実行 #{run.id} <MethodTag type={run.run_type} />
+                          </h2>
                           <p className="muted">
                             {stamp(run.started_at)} / 実行者：
                             {run.executed_by || "未設定"} /{" "}
