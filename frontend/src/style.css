@@ -448,17 +448,47 @@ footer {
   background: #f0f8f3;
   box-shadow: inset 3px 0 0 #398765;
 }
-.run-table .pill {
-  margin-left: 0;
-}
 .run-table .num {
   text-align: right;
 }
-.pill {
-  font-size: 10px !important;
-  border-radius: 4px;
-  background: #eaf1ec;
-  padding: 4px 7px;
+.method {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  border: 1px solid;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.method svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+/* 結果バッジ（緑・赤・黄）と紛れない色。文字色は背景とのコントラスト比 4.5:1 以上 */
+.method.manual {
+  color: #5a3fb0;
+  background: #f1edfb;
+  border-color: #d5cbf1;
+}
+.method.automated {
+  color: #1d6593;
+  background: #e8f2f9;
+  border-color: #c3dcec;
+}
+.method-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.method-line {
+  margin-top: 7px;
+}
+h2 .method {
   margin-left: 8px;
 }
 .run-detail {
