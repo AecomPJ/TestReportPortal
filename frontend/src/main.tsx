@@ -145,6 +145,29 @@ function Steps({ text }: { text: string }) {
     </>
   );
 }
+// Manual vs automated must be told apart at a glance, so each gets its own icon and color.
+function MethodTag({ type }: { type: string }) {
+  if (type === "both")
+    return (
+      <span className="method-tags">
+        <MethodTag type="manual" />
+        <MethodTag type="automated" />
+      </span>
+    );
+  const manual = type === "manual";
+  return (
+    <span className={"method " + (manual ? "manual" : "automated")}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        {manual ? (
+          <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-5.5 6.5C2.5 11.5 5 10 8 10s5.5 1.5 5.5 4.5Z" />
+        ) : (
+          <path d="M9.5 1 3 9.2h4.3L6.5 15 13 6.8H8.7Z" />
+        )}
+      </svg>
+      {manual ? "手動" : "自動"}
+    </span>
+  );
+}
 function Badge({ status }: { status: string }) {
   return (
     <span className={"badge " + status}>
@@ -496,6 +519,8 @@ function App() {
     [status, Status] = useState(""),
     [method, Method] = useState(""),
     [date, DateFilter] = useState(""),
+    [device, Device] = useState(""),
+    [osVersion, OSVersion] = useState(""),
     [inactive, Inactive] = useState(false),
     [resultStatus, ResultStatus] = useState(""),
     [error, ErrorMsg] = useState(""),
@@ -550,6 +575,11 @@ function App() {
       previous?.focus();
     };
   }, [modal, history, past, importing, busy, importBusy]);
+  // Device names and OS versions differ per app, so a choice from another app would hide every run.
+  useEffect(() => {
+    Device("");
+    OSVersion("");
+  }, [appID]);
   const current = apps.find((a) => a.id === appID),
     active = cases.filter((c) => c.is_active);
   async function act(fn: () => Promise<void>) {
@@ -747,8 +777,16 @@ function App() {
   const shownRuns = runs.filter(
     (r) =>
       (!method || r.run_type === method) &&
-      (!date || new Date(r.started_at).toLocaleDateString("sv-SE") === date),
+      (!date || new Date(r.started_at).toLocaleDateString("sv-SE") === date) &&
+      (!device || (r.device_name || "") === device) &&
+      (!osVersion || (r.android_version || "") === osVersion),
   );
+  const distinct = (key: string) =>
+    [...new Set(runs.map((r) => (r[key] || "") as string))].sort((a, b) =>
+      a.localeCompare(b, "ja", { numeric: true }),
+    );
+  const deviceNames = distinct("device_name"),
+    osVersions = distinct("android_version");
   const runResults: Row[] = (run?.results || []).filter(
     (r: Row) => !resultStatus || r.status === resultStatus,
   );
@@ -756,7 +794,10 @@ function App() {
       visible,
       [appID, search, status, method, inactive].join("|"),
     ),
-    runPage = usePaged(shownRuns, [appID, method, date].join("|")),
+    runPage = usePaged(
+      shownRuns,
+      [appID, method, date, device, osVersion].join("|"),
+    ),
     resultPage = usePaged(runResults, [run?.id, resultStatus].join("|"));
   return (
     <div className="layout">
@@ -1018,13 +1059,9 @@ function App() {
                                 </td>
                                 <td>
                                   {c.category || "—"}
-                                  <small>
-                                    {c.test_type === "both"
-                                      ? "手動・自動"
-                                      : c.test_type === "manual"
-                                        ? "手動"
-                                        : "自動"}
-                                  </small>
+                                  <div className="method-line">
+                                    <MethodTag type={c.test_type} />
+                                  </div>
                                 </td>
                                 {[0, 1].map((i) => (
                                   <td key={i}>
@@ -1138,6 +1175,30 @@ function App() {
                             </option>
                           ))}
                         </select>
+                        <select
+                          aria-label="端末名で絞り込み"
+                          value={device}
+                          onChange={(e) => Device(e.target.value)}
+                        >
+                          <option value="">すべての端末</option>
+                          {deviceNames.map((v) => (
+                            <option key={v} value={v}>
+                              {v || "端末未設定"}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Androidバージョンで絞り込み"
+                          value={osVersion}
+                          onChange={(e) => OSVersion(e.target.value)}
+                        >
+                          <option value="">すべてのAndroid</option>
+                          {osVersions.map((v) => (
+                            <option key={v} value={v}>
+                              {v ? `Android ${v}` : "バージョン未設定"}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div className="table-wrap" id="run-list">
                         <table className="run-table">
@@ -1172,9 +1233,7 @@ function App() {
                                   </button>
                                 </td>
                                 <td>
-                                  <span className="pill">
-                                    {r.run_type === "manual" ? "手動" : "自動"}
-                                  </span>
+                                  <MethodTag type={r.run_type} />
                                 </td>
                                 <td>{stamp(r.started_at)}</td>
                                 <td>
@@ -1216,7 +1275,9 @@ function App() {
                       />
                       {run && (
                         <section className="run-detail">
-                          <h2>実行 #{run.id}</h2>
+                          <h2>
+                            実行 #{run.id} <MethodTag type={run.run_type} />
+                          </h2>
                           <p className="muted">
                             {stamp(run.started_at)} / 実行者：
                             {run.executed_by || "未設定"} /{" "}

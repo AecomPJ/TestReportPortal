@@ -57,7 +57,7 @@ Homebrew の `ca-certificates` を使う場合は
 - ケースの実行時スナップショット、ケース／結果の編集前後の追記履歴
 - 結果を履歴の状態に復元（復元操作も新たな履歴として記録）
 - 画像（PNG/JPEG/WebP、10MB）の添付と表示、ログ等の添付（テキスト/JSON/XML 20MB、ZIP 50MB、MP4 100MB）とプレビュー・ダウンロード（複数可、ローカル永続ボリューム）
-- 一覧の検索、結果・方法による絞り込み、実行履歴の日付フィルター
+- 一覧の検索、結果・方法による絞り込み、実行履歴の日付・方法・端末名・Androidバージョンによる絞り込み
 - テスト項目・実行履歴のCSVエクスポート・インポート（UTF-8、事前確認つき、全件まとめて反映。ファイル名はアプリ名と出力日時）
 - DBヘルスチェック、DBと画像の永続化、バックアップ
 
@@ -90,15 +90,24 @@ cd mcp && go build -o ../.local/bin/ledger-mcp .
 
 ## 開発
 
-Composeによる一括起動が標準です。フロントだけホットリロードする場合：
+Composeによる一括起動が標準です。webコンテナはビルド済みのファイルを配信するだけなので、
+フロントの変更を反映するには `docker compose build web` が必要です。
+フロントを開発するときは、webコンテナを使わずローカルのVite（ホットリロード）で動かします。
+Nodeのバージョンは `frontend/mise.toml` で固定しています（Dockerfileと同じ版）。
 
 ```sh
+# DBとAPIだけ起動し、APIを127.0.0.1:8080に公開する
+docker compose -f compose.yaml -f compose.dev.yaml up -d db api
+
 cd frontend
+mise install
 npm ci
-# APIがホスト8080で動いている場合
-npm run dev
+npm run dev              # http://localhost:5173 （/api は127.0.0.1:8080へ中継）
 npm run build            # TypeScript + 本番ビルド
 ```
+
+APIを別の場所で動かす場合は `API_PROXY_TARGET` で中継先を指定します。
+Nodeのバージョンを上げるときは `frontend/mise.toml` と `frontend/Dockerfile` を揃えてください。
 
 バックエンドはGo 1.25以上。`backend` で `go mod download; go run .`。
 `DATABASE_URL`、`LISTEN_ADDR`（既定127.0.0.1:8080）、`STORAGE_DIR` を環境変数で指定できます。
