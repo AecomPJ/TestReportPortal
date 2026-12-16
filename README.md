@@ -10,11 +10,12 @@ React + TypeScript / Go + Echo / PostgreSQL 17。要件定義は [docs/requireme
 Docker Engine と Docker Compose v2 を用意し、このディレクトリで実行します。
 
 ```sh
+cp .env.example .env   # 初回のみ。最初の管理者のIDとパスワード（8文字以上）を書く
 docker compose up -d --build
 curl --fail http://127.0.0.1:3000/api/health
 ```
 
-ブラウザーでポート3000を開き、アプリ → テスト項目 → テスト実行を順に登録します。
+ブラウザーでポート3000を開いてログインし、アプリ → テスト項目 → テスト実行を順に登録します。
 初期データは自動投入しません。画面での実行作成は有効なケースをすべて含めます。
 APIの `case_ids` では実行対象を選択できます。
 
@@ -24,7 +25,9 @@ docker compose down     # データを保持して停止
 ```
 
 Compose はWebのみを127.0.0.1に公開し、DB/APIは内部ネットワークに閉じています。
-初版は要件どおりログインなしです。共有・外部公開前には認証が必要です。
+利用にはログインが必要です（[ADR-0002](docs/adr/0002-auth-and-attachment-deletion.md)）。最初の管理者は、ユーザーが1人もいないときの起動で
+`.env` の `INITIAL_ADMIN_ID` / `INITIAL_ADMIN_PASSWORD` から作り、以後この値は使いません。ほかのユーザーと機械用トークンは画面の「管理」で追加します。
+通信はHTTPのままなので、LANなどに公開する前にHTTPS化してください。
 DBの既定資格情報はローカル開発用です。必要なら `.env` に `POSTGRES_PASSWORD` を設定してください
 （接続文字列に使うため英数字を推奨）。既存ボリュームのパスワード変更は別途DB側の変更が必要です。
 `PORT` で公開ポートを変更できます。
@@ -59,10 +62,12 @@ Homebrew の `ca-certificates` を使う場合は
 - 画像（PNG/JPEG/WebP、10MB）の添付と表示、ログ等の添付（テキスト/JSON/XML 20MB、ZIP 50MB、MP4 100MB）とプレビュー・ダウンロード（複数可、ローカル永続ボリューム）
 - 一覧の検索、結果・方法による絞り込み、実行履歴の日付・方法・端末名・Androidバージョンによる絞り込み
 - テスト項目・実行履歴のCSVエクスポート・インポート（UTF-8、事前確認つき、全件まとめて反映。ファイル名はアプリ名と出力日時）
+- ログイン、一般／管理者の権限、APIとMCP用の機械用トークン、操作履歴
+- 添付の削除申請（申請した時点で非表示）と、管理者の承認による完全な削除
 - DBヘルスチェック、DBと画像の永続化、バックアップ
 
 自動テストは構造化API、AIエージェントはMCPサーバーから登録できます。Excelとの受け渡しはCSVで行います。
-Maestro実行・専用レポート変換、添付ファイルのインポート・エクスポート、添付の削除や世代管理、認証は未実装です。テスト項目の復元は履歴を参照して手動編集します。
+Maestro実行・専用レポート変換、添付ファイルのインポート・エクスポート、添付の世代管理は未実装です。テスト項目の復元は履歴を参照して手動編集します。
 
 ## AIエージェント連携（MCP）
 
@@ -80,12 +85,13 @@ cd mcp && go build -o ../.local/bin/ledger-mcp .
   "mcpServers": {
     "test-report-portal": {
       "command": "/path/to/TestReportPortal/.local/bin/ledger-mcp",
-      "env": { "LEDGER_URL": "http://127.0.0.1:3000", "LEDGER_ACTOR": "Claude Code" }
+      "env": { "LEDGER_URL": "http://127.0.0.1:3000", "LEDGER_ACTOR": "Claude Code", "LEDGER_TOKEN": "trp_..." }
     }
   }
 }
 ```
 
+`LEDGER_TOKEN` は、管理者が画面の「管理 → 機械用トークン」で発行します。
 ツール一覧・環境変数・添付を許可するディレクトリの設定は [docs/mcp.md](docs/mcp.md)。
 
 ## 開発
@@ -96,15 +102,21 @@ Composeによる一括起動が標準です。webコンテナはビルド済み�
 Nodeのバージョンは `frontend/mise.toml` で固定しています（Dockerfileと同じ版）。
 
 ```sh
-# DBとAPIだけ起動し、APIを127.0.0.1:8080に公開する
-docker compose -f compose.yaml -f compose.dev.yaml up -d db api
-
 cd frontend
-mise install
-npm ci
-npm run dev              # http://localhost:5173 （/api は127.0.0.1:8080へ中継）
-npm run build            # TypeScript + 本番ビルド
+mise install             # 初回のみ
+npm ci                   # 初回と、依存を更新したとき
+npm start                # DB・API・画面をまとめて起動 → http://localhost:5173
 ```
+
+| コマンド | 内容 |
+|---|---|
+| `npm start` | `backend` と `dev` を続けて実行 |
+| `npm run backend` | DBとAPIだけをDockerでビルド・起動し、APIを127.0.0.1:8080に公開（バックエンドの変更後もこれ） |
+| `npm run dev` | 画面だけを起動（`/api` は127.0.0.1:8080へ中継）。このPCからだけ開ける |
+| `npm run dev:lan` | 同じ画面をLANにも公開する。HTTPのためパスワードが暗号化されずに流れる点に注意 |
+| `npm run build` | TypeScript + 本番ビルド |
+
+Ctrl+C で止まるのは画面だけです。DBとAPIも止めるときは、リポジトリ直下で `docker compose stop` を実行します。
 
 APIを別の場所で動かす場合は `API_PROXY_TARGET` で中継先を指定します。
 Nodeのバージョンを上げるときは `frontend/mise.toml` と `frontend/Dockerfile` を揃えてください。
@@ -119,11 +131,11 @@ DBは起動前に利用可能にしておきます。標準ComposeはDB/APIの�
 ## 検証
 
 ```sh
-python3 scripts/smoke.py
+LEDGER_LOGIN_ID=... LEDGER_PASSWORD=... python3 scripts/smoke.py   # 管理者のIDとパスワード
 ```
 
 起動済みのポート3000に対し、登録・スナップショット・比較・訂正・復元・画像・ログ添付・入力制約・
-アプリ間分離・無効化を検証します。専用の `Smoke ...` / `Other ...` アプリを追加します。
+アプリ間分離・無効化・ログインと権限・添付の削除を検証します。専用の `Smoke ...` / `Other ...` アプリと、検証後に無効化するユーザーを追加します。
 既存データは削除しません。接続先変更は `LEDGER_URL` を指定してください。
 
 ブラウザーによる操作検証（同じく検証用アプリを追加）：
@@ -132,7 +144,7 @@ python3 scripts/smoke.py
 cd frontend
 npm ci
 npx playwright install chromium  # システムのChromiumを利用する場合は不要
-npm run test:e2e
+LEDGER_LOGIN_ID=... LEDGER_PASSWORD=... npm run test:e2e
 ```
 
 `CHROMIUM_PATH` でブラウザー実行ファイルを指定できます。
@@ -145,6 +157,8 @@ npm run test:e2e
 bash scripts/backup.sh             # .local/backups/<日時> に保存
 # 任意の保存先を引数に指定可能。DBと画像の整合性のためAPIを短時間停止する
 ```
+
+承認して削除した添付も、それより前のバックアップには残ります。不要になったバックアップは消してください。
 
 復元先は新規の空環境を推奨します。既存データへの復元は上書き操作なので、必ず先にバックアップを取ってください。
 

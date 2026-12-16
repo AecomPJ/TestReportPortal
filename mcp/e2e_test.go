@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http/cookiejar"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,9 @@ import (
 
 // TestWorkflow runs the agent workflow against a running portal.
 //
-//	LEDGER_URL=http://127.0.0.1:3000 go test ./...
+//	LEDGER_URL=http://127.0.0.1:3000 LEDGER_LOGIN_ID=... LEDGER_PASSWORD=... go test ./...
+//
+// The administrator account creates the app and the machine token the MCP server then uses.
 func TestWorkflow(t *testing.T) {
 	base := os.Getenv("LEDGER_URL")
 	if base == "" {
@@ -25,11 +28,25 @@ func TestWorkflow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	dir := t.TempDir()
-	cfg := config{ledgerURL: base, actor: "mcp e2e", attachmentDirs: []string{mustReal(t, dir)}}
+	// The admin session creates what a machine token may not.
+	api := newLedgerClient(base, "")
+	jar, _ := cookiejar.New(nil)
+	api.http.Jar = jar
+	if err := api.send(ctx, "POST", "/login", map[string]string{"login_id": os.Getenv("LEDGER_LOGIN_ID"), "password": os.Getenv("LEDGER_PASSWORD")}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	var made struct {
+		ID    int64  `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := api.send(ctx, "POST", "/tokens", map[string]string{"name": "MCP e2e"}, "", &made); err != nil {
+		t.Fatal(err)
+	}
+	defer api.send(context.Background(), "POST", fmt.Sprintf("/tokens/%d/revoke", made.ID), map[string]string{}, "", nil)
+	cfg := config{ledgerURL: base, token: made.Token, actor: "mcp e2e", attachmentDirs: []string{mustReal(t, dir)}}
 	session := connect(t, ctx, newServer(cfg))
 
 	// Create an isolated app through the REST API (the MCP server intentionally cannot create apps).
-	api := newLedgerClient(base)
 	var a app
 	name := fmt.Sprintf("Smoke MCP %d", time.Now().UnixNano())
 	if err := api.send(ctx, "POST", "/apps", map[string]string{"name": name}, "", &a); err != nil {

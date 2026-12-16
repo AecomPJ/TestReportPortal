@@ -100,7 +100,7 @@ func (s *server) importCases(c echo.Context) error {
 		return err
 	}
 	dryRun := isDryRun(c)
-	by := c.FormValue("changed_by")
+	by := actor(c, c.FormValue("changed_by"))
 	ctx := c.Request().Context()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {

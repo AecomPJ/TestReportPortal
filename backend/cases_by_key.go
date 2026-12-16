@@ -99,6 +99,7 @@ func (s *server) upsertCaseByKey(c echo.Context) error {
 	} else if err != nil {
 		return err
 	}
+	v.ChangedBy = actor(c, v.ChangedBy)
 	status, row, err := upsertCase(ctx, tx, app, key, v)
 	if err != nil {
 		return err

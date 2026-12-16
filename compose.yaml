@@ -20,6 +20,9 @@ services:
       DATABASE_URL: postgres://ledger:${POSTGRES_PASSWORD:-ledger}@db:5432/ledger?sslmode=disable
       LISTEN_ADDR: 0.0.0.0:8080
       STORAGE_DIR: /data/attachments
+      # ユーザーが1人もいないときだけ、この値で最初の管理者を作る（.env に書く）
+      INITIAL_ADMIN_ID: ${INITIAL_ADMIN_ID:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
     volumes:
       - attachments:/data/attachments
     depends_on:

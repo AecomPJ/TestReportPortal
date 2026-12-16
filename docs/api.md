@@ -52,6 +52,38 @@ curl -F file=@screenshot.png http://127.0.0.1:3000/api/results/1/attachments
 - 自動連携は実行作成 → 応答IDで詳細取得 → 各結果更新 → 画像添付の順。
   再送に備えて実行作成・添付には `Idempotency-Key` を付けることを推奨。Maestro形式変換は今後追加する。
 
+## ログインと機械用トークン
+
+`/health` と `/login` 以外は認証が必要です（なければ401、権限不足は403）。権限の一覧は [ADR-0002](adr/0002-auth-and-attachment-deletion.md)。
+
+- 画面: `POST /login`（`login_id`、`password`）でセッションCookieを受け取る。有効期間は7日。
+- スクリプト: 管理者が発行したトークンを `Authorization: Bearer trp_...` で送る。このページのcurlの例でも必要。
+- `changed_by` と `uploaded_by` は、ログイン中のユーザー名で記録する。トークンでは「トークン名（入力値）」になる。
+
+| メソッド | パス | 用途 | 権限 |
+|---|---|---|---|
+| POST | /login、/logout | ログイン／ログアウト | — |
+| GET | /me | 自分の情報 | 全員 |
+| PUT | /me/password | 自分のパスワード変更（`current_password`、`new_password`） | 一般・管理者 |
+| GET / POST | /users | ユーザー一覧／追加（`login_id`、`display_name`、`password`、`role`） | 管理者 |
+| PATCH | /users/:id | `display_name`・`role`・`is_active`・`password` の部分更新 | 管理者 |
+| GET / POST | /tokens | トークン一覧／発行（`name`）。トークンの値は発行時の応答だけに含む | 管理者 |
+| POST | /tokens/:id/revoke | トークンの無効化 | 管理者 |
+| GET | /activity | 操作履歴（新しい順に100件。続きは `?before=<id>`） | 管理者 |
+
+## 添付の削除
+
+| メソッド | パス | 用途 | 権限 |
+|---|---|---|---|
+| POST | /attachments/:id/deletion | 削除を申請（`reason` 必須）。申請済みなら409 | 一般・管理者 |
+| GET | /deletions | 申請一覧（承認待ちが先、500件まで） | 管理者 |
+| POST | /deletions/:id/approve | 承認し、ファイル本体も削除 | 管理者 |
+| POST | /deletions/:id/reject | 却下し、元の表示に戻す | 管理者 |
+
+- 申請した時点から、管理者以外の `GET /attachments/:id` は403になる。
+- `GET /runs/:id` の添付には `deletion`（申請中なら申請の内容、なければ `null`）が付く。
+- 承認・却下の本文は `{}` か `{"note":"..."}`。処理済みの申請は409。
+
 ## ケースキーでの取得・upsert
 
 テスト定義（Maestroフロー等）側の識別子 `case_key` でケースを扱えます。キーはURLエンコードして指定します。
