@@ -35,6 +35,21 @@ const assert = require("node:assert/strict");
       0,
     );
   };
+  const base = process.env.LEDGER_URL || "http://127.0.0.1:3000";
+  const loginID = process.env.LEDGER_LOGIN_ID,
+    password = process.env.LEDGER_PASSWORD;
+  if (!loginID || !password)
+    throw Error("LEDGER_LOGIN_ID と LEDGER_PASSWORD に管理者のIDとパスワードを設定してください");
+  const login = async (target, id, secret) => {
+    await target.getByLabel("ログインID").fill(id);
+    await target.getByLabel("パスワード").fill(secret);
+    await target.getByRole("button", { name: "ログイン", exact: true }).click();
+  };
+  await page.goto(base);
+  await login(page, loginID, "wrong-password");
+  await page.getByText("IDまたはパスワードが違います").waitFor();
+  await login(page, loginID, password);
+  await page.getByRole("button", { name: "ログアウト" }).waitFor();
   // Exercise the no-app state without relying on an empty database.
   await page.route("**/api/apps", (route) => route.fulfill({ json: [] }));
   await page.goto(process.env.LEDGER_URL || "http://127.0.0.1:3000");
@@ -92,6 +107,65 @@ const assert = require("node:assert/strict");
   await dialog.getByRole("button", { name: "保存する" }).click();
   await dialog.waitFor({ state: "detached" });
   await page.locator(".result .badge.passed").waitFor();
+  // Deletion: request hides the attachment, rejecting restores it, approving removes it.
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await page
+    .locator('.upload input[type="file"]')
+    .setInputFiles({ name: "face.png", mimeType: "image/png", buffer: png });
+  await page.locator(".attachment img").waitFor();
+  const requestDeletion = async () => {
+    await page.getByRole("button", { name: "削除を申請" }).click();
+    dialog = page.getByRole("dialog");
+    await dialog.getByLabel(/削除の理由/).fill("顔が写っている");
+    await dialog.getByRole("button", { name: "申請して非表示にする" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".attachment-hidden").waitFor();
+    assert.equal(await page.locator(".attachment img").count(), 0);
+    await page.getByRole("button", { name: /⚙ 管理/ }).click();
+  };
+  const pendingItem = page
+    .locator(".deletion")
+    .filter({ has: page.getByRole("button", { name: "承認して削除" }) });
+  await requestDeletion();
+  await pendingItem.first().waitFor();
+  await page.screenshot({ path: require("path").join(output, "admin-deletions.png"), fullPage: true });
+  await pendingItem.first().getByRole("button", { name: "却下して元に戻す" }).click();
+  await pendingItem.first().waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /実行履歴/ }).click();
+  await page.locator(".attachment img").waitFor();
+  await page.screenshot({ path: require("path").join(output, "run-attachment.png"), fullPage: true });
+  await requestDeletion();
+  page.once("dialog", (d) => d.accept());
+  await pendingItem.first().getByRole("button", { name: "承認して削除" }).click();
+  await pendingItem.first().waitFor({ state: "detached" });
+  for (const name of ["ユーザー", "機械用トークン", "操作履歴"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await page.locator(".admin tbody tr, .admin-form").first().waitFor();
+  }
+  await page.getByRole("cell", { name: "添付の削除を承認" }).first().waitFor();
+  // A member sees neither the admin page nor anything after being deactivated.
+  const memberID = "ui-" + Date.now();
+  await page.getByRole("button", { name: "ユーザー", exact: true }).click();
+  await page.locator(".admin").getByLabel("ログインID").fill(memberID);
+  await page.getByLabel("初期パスワード").fill("ui-member-pass");
+  await page.getByRole("button", { name: "ユーザーを追加" }).click();
+  const memberRow = page.getByRole("row").filter({ hasText: memberID });
+  await memberRow.waitFor();
+  const other = await (await browser.newContext()).newPage();
+  other.on("pageerror", (e) => errors.push(e.message));
+  await other.goto(base);
+  await login(other, memberID, "ui-member-pass");
+  await other.getByRole("button", { name: "ログアウト" }).waitFor();
+  assert.equal(await other.getByRole("button", { name: /⚙ 管理/ }).count(), 0);
+  await memberRow.getByRole("button", { name: "無効化" }).click();
+  await memberRow.getByRole("button", { name: "有効化" }).waitFor();
+  await other.reload();
+  await other.getByRole("button", { name: "ログイン", exact: true }).waitFor();
+  await page.getByRole("button", { name: /実行履歴/ }).click();
+  assert.equal(await page.locator(".attachment, .attachment-hidden").count(), 0);
   await page.getByRole("button", { name: "編集履歴・復元" }).click();
   await page
     .getByRole("dialog")
@@ -140,7 +214,6 @@ const assert = require("node:assert/strict");
   await page.getByRole("button", { name: "インポート" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("CSVファイル").setInputFiles(edited);
-  await dialog.getByLabel("変更者").fill("UI検証");
   await dialog.getByRole("button", { name: "事前確認" }).click();
   await dialog.getByText(/更新 1\s*件/).waitFor();
   await dialog
@@ -213,7 +286,7 @@ const assert = require("node:assert/strict");
     throw Error("Mobile page overflow");
   if (errors.length) throw Error(errors.join("\n"));
   console.log(
-    "PASS: documentation with/without an app, unique management headings/actions, UI app/case/run registration, result edit, history, recent comparison, CSV export/import, mobile layout; no browser errors",
+    "PASS: login, member restrictions, attachment deletion request/reject/approve, documentation with/without an app, unique management headings/actions, UI app/case/run registration, result edit, history, recent comparison, CSV export/import, mobile layout; no browser errors",
   );
   await browser.close();
 })().catch((e) => {

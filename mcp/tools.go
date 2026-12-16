@@ -29,6 +29,7 @@ const maxRecordBytes = 200 * 1024 * 1024
 type config struct {
 	ledgerURL      string
 	actor          string   // recorded as changed_by / executed_by / uploaded_by
+	token          string   // sent as a Bearer token
 	attachmentDirs []string // files outside these directories are never uploaded
 }
 

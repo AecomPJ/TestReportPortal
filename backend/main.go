@@ -103,6 +103,7 @@ func audit(ctx context.Context, tx pgx.Tx, kind string, id int64, action string,
 	return e
 }
 func (s *server) routes(e *echo.Echo) {
+	s.adminRoutes(e)
 	e.GET("/api/health", func(c echo.Context) error {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
 		defer cancel()
@@ -128,6 +129,7 @@ func (s *server) routes(e *echo.Echo) {
 		if err != nil {
 			return err
 		}
+		note(c, "name", v.Name)
 		return c.JSONBlob(201, b)
 	})
 	e.PUT("/api/apps/:app", s.updateApp)
@@ -159,7 +161,7 @@ func (s *server) routes(e *echo.Echo) {
 		if err != nil {
 			return err
 		}
-		b, err := object(c.Request().Context(), s.db, `SELECT to_jsonb(u) || jsonb_build_object('results',coalesce((SELECT jsonb_agg(to_jsonb(r) || jsonb_build_object('attachments',coalesce((SELECT jsonb_agg(to_jsonb(a)-'storage_path' ORDER BY a.id) FROM attachments a WHERE a.test_result_id=r.id),'[]'::jsonb)) ORDER BY r.id) FROM test_results r WHERE r.test_run_id=u.id),'[]'::jsonb)) FROM test_runs u WHERE id=$1`, v)
+		b, err := object(c.Request().Context(), s.db, `SELECT to_jsonb(u) || jsonb_build_object('results',coalesce((SELECT jsonb_agg(to_jsonb(r) || jsonb_build_object('attachments',coalesce((SELECT jsonb_agg(to_jsonb(a)-'storage_path'||jsonb_build_object('deletion',(SELECT to_jsonb(d) FROM attachment_deletions d WHERE d.attachment_id=a.id AND d.status='pending')) ORDER BY a.id) FROM attachments a WHERE a.test_result_id=r.id),'[]'::jsonb)) ORDER BY r.id) FROM test_results r WHERE r.test_run_id=u.id),'[]'::jsonb)) FROM test_runs u WHERE id=$1`, v)
 		if err != nil {
 			return err
 		}
@@ -262,12 +264,13 @@ func (s *server) saveCase(c echo.Context) error {
 		ID int64 `json:"id"`
 	}
 	json.Unmarshal(after, &row)
-	if err = audit(ctx, tx, "cases", row.ID, action, before, after, v.ChangedBy, v.Reason); err != nil {
+	if err = audit(ctx, tx, "cases", row.ID, action, before, after, actor(c, v.ChangedBy), v.Reason); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
+	note(c, "case_id", row.ID, "case_key", v.CaseKey)
 	return c.JSONBlob(status, after)
 }
 func (s *server) createRun(c echo.Context) error {
@@ -302,6 +305,10 @@ func (s *server) createRun(c echo.Context) error {
 	}
 	if len(v.Cases) == 0 {
 		return echo.NewHTTPError(400, "テスト項目を1件以上選択してください")
+	}
+	by := actor(c, v.By)
+	if strings.TrimSpace(v.By) == "" {
+		v.By = by
 	}
 	ctx := c.Request().Context()
 	tx, err := s.db.Begin(ctx)
@@ -343,7 +350,7 @@ func (s *server) createRun(c echo.Context) error {
 			ID int64 `json:"id"`
 		}
 		json.Unmarshal(b, &r)
-		if e = audit(ctx, tx, "results", r.ID, "created", nil, b, v.By, ""); e != nil {
+		if e = audit(ctx, tx, "results", r.ID, "created", nil, b, by, ""); e != nil {
 			return e
 		}
 	}
@@ -353,6 +360,7 @@ func (s *server) createRun(c echo.Context) error {
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
+	note(c, "run_id", row.ID, "cases", len(v.Cases))
 	return c.JSONBlob(201, run)
 }
 func (s *server) saveResult(c echo.Context) error {
@@ -433,6 +441,7 @@ func (s *server) updateResult(c echo.Context, key int64, v resultInput, history 
 	default:
 		return echo.NewHTTPError(400, "不正な結果ステータスです")
 	}
+	v.ChangedBy = actor(c, v.ChangedBy)
 	after, err := writeResult(ctx, tx, key, action, before, v)
 	if err != nil {
 		return err
@@ -440,6 +449,7 @@ func (s *server) updateResult(c echo.Context, key int64, v resultInput, history 
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
+	note(c, "result_id", key, "status", v.Status)
 	return c.JSONBlob(200, after)
 }
 
@@ -490,6 +500,7 @@ func (s *server) saveAttachment(c echo.Context, key int64) error {
 		os.Remove(full)
 		return err
 	}
+	note(c, "result_id", key, "file_name", filepath.Base(f.Filename))
 	return c.JSONBlob(201, b)
 }
 func (s *server) insertAttachment(c echo.Context, key int64, name, path, typ string, size int) (json.RawMessage, error) {
@@ -499,7 +510,7 @@ func (s *server) insertAttachment(c echo.Context, key int64, name, path, typ str
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	b, err := object(ctx, tx, "INSERT INTO attachments(test_result_id,file_name,storage_path,mime_type,file_size_bytes,uploaded_by,caption) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(attachments)-'storage_path'", key, name, path, typ, size, c.FormValue("uploaded_by"), c.FormValue("caption"))
+	b, err := object(ctx, tx, "INSERT INTO attachments(test_result_id,file_name,storage_path,mime_type,file_size_bytes,uploaded_by,caption) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(attachments)-'storage_path'", key, name, path, typ, size, actor(c, c.FormValue("uploaded_by")), c.FormValue("caption"))
 	if err != nil {
 		return nil, err
 	}
@@ -514,10 +525,16 @@ func (s *server) download(c echo.Context) error {
 		return err
 	}
 	var path, name, typ string
-	err = s.db.QueryRow(c.Request().Context(), "SELECT storage_path,file_name,mime_type FROM attachments WHERE id=$1", key).Scan(&path, &name, &typ)
+	var pending bool
+	err = s.db.QueryRow(c.Request().Context(), "SELECT storage_path,file_name,mime_type,EXISTS(SELECT 1 FROM attachment_deletions d WHERE d.attachment_id=a.id AND d.status='pending') FROM attachments a WHERE id=$1", key).Scan(&path, &name, &typ, &pending)
 	if err != nil {
 		return err
 	}
+	if pending && currentUser(c).Role != roleAdmin {
+		return echo.NewHTTPError(403, "削除を申請中のため表示できません")
+	}
+	// A cached copy would stay visible after the attachment is hidden or deleted.
+	c.Response().Header().Set("Cache-Control", "no-store")
 	c.Response().Header().Set("Content-Type", typ)
 	// Only images are shown inline. Everything else (logs, XML, archives, video) is a download so that
 	// uploaded text can never be rendered as HTML in the portal's origin.
@@ -554,6 +571,9 @@ func main() {
 	}
 	sql, _ := schema.ReadFile("schema.sql")
 	if _, err = db.Exec(ctx, string(sql)); err != nil {
+		log.Fatal(err)
+	}
+	if err = ensureInitialAdmin(ctx, db, os.Getenv("INITIAL_ADMIN_ID"), os.Getenv("INITIAL_ADMIN_PASSWORD")); err != nil {
 		log.Fatal(err)
 	}
 	storage := env("STORAGE_DIR", ".local/attachments")
@@ -607,6 +627,7 @@ func main() {
 		}
 	})
 	s := &server{db: db, storage: storage}
+	e.Use(s.authenticate, s.recordActivity)
 	s.routes(e)
 	e.Server.ReadHeaderTimeout = 5 * time.Second
 	// Large logs and screen recordings need more time than JSON requests.

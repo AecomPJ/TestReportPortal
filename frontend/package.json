@@ -4,9 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "start": "npm run backend && npm run dev",
+    "backend": "docker compose -f ../compose.yaml -f ../compose.dev.yaml up -d --build --wait db api",
+    "dev": "vite --host 127.0.0.1",
+    "dev:lan": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 0.0.0.0",
+    "preview": "vite preview --host 127.0.0.1",
     "test:e2e": "node tests/browser-smoke.cjs"
   },
   "dependencies": {

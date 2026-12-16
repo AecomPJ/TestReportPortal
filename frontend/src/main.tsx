@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import { Admin } from "./Admin";
+import { api, failure, signedOutEvent, stamp, type Row } from "./api";
 import { Docs } from "./Docs";
-type Row = Record<string, any>;
+import { Login } from "./Login";
 type Field = {
   key: string;
   label: string;
@@ -21,28 +23,6 @@ const methods: [string, string][] = [
   ["manual", "手動"],
   ["automated", "自動"],
 ];
-const stamp = (v: string) => new Date(v).toLocaleString("ja-JP");
-async function api(path: string, method = "GET", data?: unknown) {
-  const r = await fetch("/api" + path, {
-    method,
-    headers:
-      data instanceof FormData ? {} : { "Content-Type": "application/json" },
-    body:
-      data === undefined
-        ? undefined
-        : data instanceof FormData
-          ? data
-          : JSON.stringify(data),
-  });
-  if (!r.ok) {
-    let msg = `HTTP ${r.status}`;
-    try {
-      msg = (await r.json()).message || msg;
-    } catch {}
-    throw Error(msg);
-  }
-  return r.json();
-}
 const attachmentAccept =
   "image/png,image/jpeg,image/webp,.txt,.log,.json,.xml,.zip,.mp4,video/mp4";
 const previewLimit = 200_000;
@@ -53,7 +33,36 @@ function formatSize(bytes: number) {
 }
 // Images are shown inline, videos with a player, text formats as an escaped preview.
 // The server sends non-images as downloads, so nothing uploaded is rendered as HTML.
-function AttachmentItem({ a }: { a: Row }) {
+function AttachmentItem({
+  a,
+  admin,
+  onRequestDeletion,
+}: {
+  a: Row;
+  admin: boolean;
+  onRequestDeletion: () => void;
+}) {
+  if (a.deletion)
+    return (
+      <div className="attachment-hidden">
+        <b>削除を申請中（非表示）</b>
+        <span>{a.file_name}</span>
+        <small>
+          {a.deletion.requested_by}：{a.deletion.reason}
+        </small>
+        {admin && <small>「管理」で確認・承認できます</small>}
+      </div>
+    );
+  return (
+    <div className="attachment">
+      <AttachmentContent a={a} />
+      <button type="button" className="text" onClick={onRequestDeletion}>
+        削除を申請
+      </button>
+    </div>
+  );
+}
+function AttachmentContent({ a }: { a: Row }) {
   const url = `/api/attachments/${a.id}`;
   const type: string = a.mime_type || "";
   const [preview, setPreview] = useState<string | null>(null);
@@ -61,8 +70,8 @@ function AttachmentItem({ a }: { a: Row }) {
   if (type.startsWith("image/"))
     return (
       <a href={url} target="_blank" rel="noreferrer">
-        <img src={url} alt={a.file_name} />
-        <small>{a.file_name}</small>
+        <img src={url} alt={a.file_name} loading="lazy" />
+        <small>{a.caption || a.file_name}</small>
       </a>
     );
   const textual =
@@ -85,7 +94,7 @@ function AttachmentItem({ a }: { a: Row }) {
             if (preview !== null) return setPreview(null);
             try {
               const r = await fetch(url);
-              if (!r.ok) throw Error(`HTTP ${r.status}`);
+              if (!r.ok) throw await failure(r);
               // Decode with the stored charset (e.g. UTF-16 logs); r.text() always assumes UTF-8.
               const charset =
                 /charset=([^;]+)/i.exec(
@@ -197,13 +206,7 @@ const importActions: Record<string, string> = {
 };
 async function downloadCSV(path: string) {
   const r = await fetch("/api" + path);
-  if (!r.ok) {
-    let msg = `HTTP ${r.status}`;
-    try {
-      msg = (await r.json()).message || msg;
-    } catch {}
-    throw Error(msg);
-  }
+  if (!r.ok) throw await failure(r);
   const disposition = r.headers.get("Content-Disposition") || "";
   const encoded = /filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1];
   const name = encoded ? decodeURIComponent(encoded) : "export.csv";
@@ -230,7 +233,6 @@ function ImportDialog({
   onBusyChange: (busy: boolean) => void;
 }) {
   const [file, File_] = useState<File | null>(null),
-    [by, By] = useState(""),
     [report, Report] = useState<Row | null>(null),
     [error, ErrorMsg] = useState(""),
     [busy, Busy] = useState(false),
@@ -243,13 +245,13 @@ function ImportDialog({
     try {
       const form = new FormData();
       form.append("file", file);
-      form.append("changed_by", by);
       const query = new URLSearchParams({ tz: browserTZ });
       if (dryRun) query.set("dry_run", "true");
       const r = await fetch(`/api/apps/${appID}/${kind}/import?${query}`, {
         method: "POST",
         body: form,
       });
+      if (r.status === 401) throw await failure(r);
       const body = await r.json().catch(() => ({}));
       if (!r.ok && !body.summary)
         throw Error(body.message || `HTTP ${r.status}`);
@@ -295,15 +297,6 @@ function ImportDialog({
               Report(null);
               ErrorMsg("");
             }}
-          />
-        </label>
-        <label>
-          変更者
-          <input
-            aria-label="変更者"
-            value={by}
-            disabled={busy || !!report?.applied}
-            onChange={(e) => By(e.target.value)}
           />
         </label>
         {report && (
@@ -508,13 +501,15 @@ function Pager({
     </nav>
   );
 }
-function App() {
+function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
   const [apps, A] = useState<Row[]>([]),
     [appID, ID] = useState(0),
     [cases, C] = useState<Row[]>([]),
     [runs, R] = useState<Row[]>([]),
     [run, Run] = useState<Row | null>(null),
-    [tab, Tab] = useState("cases");
+    [tab, Tab] = useState("cases"),
+    [pending, Pending] = useState(0);
+  const admin = user.role === "admin";
   const [search, Search] = useState(""),
     [status, Status] = useState(""),
     [method, Method] = useState(""),
@@ -529,6 +524,7 @@ function App() {
       title: string;
       fields: Field[];
       submit: (v: Row) => Promise<void>;
+      submitLabel?: string;
     } | null>(null),
     [history, History] = useState<{
       title: string;
@@ -598,6 +594,47 @@ function App() {
     A(a);
     ID((v) => v || a[0]?.id || 0);
   }
+  async function refreshPending() {
+    if (!admin) return;
+    const rows: Row[] = await api("/deletions");
+    Pending(rows.filter((d) => d.status === "pending").length);
+  }
+  // An approval or rejection also changes the run shown behind the admin page.
+  async function afterAdminChange() {
+    await refreshPending();
+    if (run) Run(await api(`/runs/${run.id}`));
+  }
+  function requestDeletion(a: Row) {
+    Modal({
+      title: `「${a.file_name}」の削除を申請`,
+      fields: [field("reason", "削除の理由（例：顔が写っている）", "", true)],
+      submitLabel: "申請して非表示にする",
+      submit: async (v) => {
+        await api(`/attachments/${a.id}/deletion`, "POST", v);
+        if (run) Run(await api(`/runs/${run.id}`));
+        await refreshPending();
+      },
+    });
+  }
+  function changePassword() {
+    Modal({
+      title: "パスワードを変更",
+      fields: [
+        field("current_password", "現在のパスワード", "", true, "password"),
+        field(
+          "new_password",
+          "新しいパスワード（8文字以上）",
+          "",
+          true,
+          "password",
+        ),
+      ],
+      submitLabel: "変更する",
+      submit: async (v) => {
+        await api("/me/password", "PUT", v);
+      },
+    });
+  }
   async function refresh(id = appID) {
     if (!id) return;
     const [c, r] = await Promise.all([
@@ -612,7 +649,10 @@ function App() {
     Tab("runs");
   }
   useEffect(() => {
-    void act(refreshApps);
+    void act(async () => {
+      await refreshApps();
+      await refreshPending();
+    });
   }, []);
   useEffect(() => {
     Run(null);
@@ -676,7 +716,6 @@ function App() {
           value: c?.test_type || "manual",
           options: [...methods, ["both", "手動・自動"]],
         },
-        field("changed_by", "変更者"),
         field("reason", "編集理由"),
       ],
       submit: async (v) => {
@@ -707,7 +746,7 @@ function App() {
         field("app_version", "アプリのバージョン"),
         field("device_name", "端末名"),
         field("android_version", "Android版"),
-        field("executed_by", "実行者"),
+        field("executed_by", "実行者", user.display_name),
         field(
           "started_at",
           "開始日時（省略時は現在）",
@@ -748,7 +787,6 @@ function App() {
           "textarea",
         ),
         field("comment", "コメント", r.comment, false, "textarea"),
-        field("changed_by", "変更者"),
         field("reason", "訂正理由"),
       ],
       submit: async (v) => {
@@ -845,6 +883,14 @@ function App() {
           >
             ? ドキュメント
           </button>
+          {admin && (
+            <button
+              className={tab === "admin" ? "selected" : ""}
+              onClick={() => Tab("admin")}
+            >
+              ⚙ 管理 {pending > 0 && <span className="pending">{pending}</span>}
+            </button>
+          )}
         </nav>
         <div className="side-footer">
           ローカルワークスペース
@@ -856,9 +902,29 @@ function App() {
         <header>
           <span>
             ワークスペース <span className="divider">/</span>{" "}
-            {tab === "docs" ? "ドキュメント" : current?.name || "はじめに"}
+            {tab === "docs"
+              ? "ドキュメント"
+              : tab === "admin"
+                ? "管理"
+                : current?.name || "はじめに"}
           </span>
-          <span className="local">● ローカル</span>
+          <span className="account">
+            {user.display_name}
+            <button className="text" onClick={changePassword}>
+              パスワード変更
+            </button>
+            <button
+              className="text"
+              onClick={() =>
+                void act(async () => {
+                  await api("/logout", "POST", {});
+                  onLogout();
+                })
+              }
+            >
+              ログアウト
+            </button>
+          </span>
         </header>
         {error && (
           <div className="alert" role="alert">
@@ -869,6 +935,12 @@ function App() {
         <section className="content">
           {tab === "docs" ? (
             <Docs />
+          ) : tab === "admin" && admin ? (
+            <Admin
+              user={user}
+              pending={pending}
+              onChanged={afterAdminChange}
+            />
           ) : (
             <>
               <div className="heading">
@@ -1111,7 +1183,6 @@ function App() {
                                             ? "テスト項目を無効化"
                                             : "テスト項目を有効化",
                                           fields: [
-                                            field("changed_by", "変更者"),
                                             field("reason", "理由"),
                                           ],
                                           submit: async (v) => {
@@ -1357,7 +1428,12 @@ function App() {
                               )}
                               <div className="attachments">
                                 {r.attachments.map((a: Row) => (
-                                  <AttachmentItem key={a.id} a={a} />
+                                  <AttachmentItem
+                                    key={a.id}
+                                    a={a}
+                                    admin={admin}
+                                    onRequestDeletion={() => requestDeletion(a)}
+                                  />
                                 ))}
                               </div>
                               <div className="row-actions">
@@ -1496,7 +1572,7 @@ function App() {
                   キャンセル
                 </button>
                 <button className="primary" disabled={busy}>
-                  {busy ? "保存中…" : "保存する"}
+                  {busy ? "保存中…" : modal.submitLabel || "保存する"}
                 </button>
               </div>
             </form>
@@ -1551,7 +1627,6 @@ function App() {
                       Modal({
                         title: "選択した履歴の状態に復元",
                         fields: [
-                          field("changed_by", "変更者"),
                           field("reason", "復元理由"),
                         ],
                         submit: async (v) => {
@@ -1614,4 +1689,34 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+function Root() {
+  const [user, User] = useState<Row | null>(null),
+    [ready, Ready] = useState(false),
+    [error, ErrorMsg] = useState("");
+  useEffect(() => {
+    const signedOut = () => User(null);
+    window.addEventListener(signedOutEvent, signedOut);
+    // Ask directly: "not logged in yet" is an answer here, not an error.
+    fetch("/api/me")
+      .then(async (r) => {
+        if (r.ok) User(await r.json());
+        else if (r.status !== 401) throw await failure(r);
+      })
+      .catch((e) => ErrorMsg((e as Error).message))
+      .finally(() => Ready(true));
+    return () => window.removeEventListener(signedOutEvent, signedOut);
+  }, []);
+  if (!ready) return null;
+  if (error)
+    return (
+      <p role="alert" className="alert">
+        サーバーに接続できません（{error}）。起動を確認して再読み込みしてください。
+      </p>
+    );
+  return user ? (
+    <App key={user.id} user={user} onLogout={() => User(null)} />
+  ) : (
+    <Login onLogin={User} />
+  );
+}
+createRoot(document.getElementById("root")!).render(<Root />);

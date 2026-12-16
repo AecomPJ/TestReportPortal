@@ -185,7 +185,7 @@ func (s *server) importRuns(c echo.Context) error {
 		return err
 	}
 	dryRun := isDryRun(c)
-	by := c.FormValue("changed_by")
+	by := actor(c, c.FormValue("changed_by"))
 	reason := importReason(file)
 	ctx := c.Request().Context()
 	tx, err := s.db.Begin(ctx)
