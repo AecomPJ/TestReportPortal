@@ -17,8 +17,9 @@ import (
 
 // ledgerClient is a thin client for the portal REST API.
 type ledgerClient struct {
-	base string // e.g. http://127.0.0.1:3000/api
-	http *http.Client
+	base  string // e.g. http://127.0.0.1:3000/api
+	token string // machine token issued by an administrator
+	http  *http.Client
 }
 
 // apiError is an error response from the portal. Message is the server's Japanese message.
@@ -33,8 +34,8 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("ポータルAPIがエラーを返しました (%d %s %s): %s", e.Status, e.Method, e.Path, e.Message)
 }
 
-func newLedgerClient(base string) *ledgerClient {
-	return &ledgerClient{base: strings.TrimRight(base, "/") + "/api", http: &http.Client{Timeout: 2 * time.Minute}}
+func newLedgerClient(base, token string) *ledgerClient {
+	return &ledgerClient{base: strings.TrimRight(base, "/") + "/api", token: token, http: &http.Client{Timeout: 2 * time.Minute}}
 }
 
 // esc escapes a path segment such as a case_key ("LOGIN/001" -> "LOGIN%2F001").
@@ -75,6 +76,9 @@ func (c *ledgerClient) do(ctx context.Context, r request, out any) error {
 		if r.contentType != "" {
 			req.Header.Set("Content-Type", r.contentType)
 		}
+		if c.token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
 		if r.idemKey != "" {
 			req.Header.Set("Idempotency-Key", r.idemKey)
 		}
@@ -100,6 +104,9 @@ func (c *ledgerClient) do(ctx context.Context, r request, out any) error {
 		}
 		if json.Unmarshal(data, &msg) != nil || msg.Message == "" {
 			msg.Message = strings.TrimSpace(string(data))
+		}
+		if res.StatusCode == http.StatusUnauthorized {
+			msg.Message += "。LEDGER_TOKEN に、ポータルの管理画面で発行した機械用トークンを設定してください"
 		}
 		last = &apiError{Status: res.StatusCode, Method: r.method, Path: r.path, Message: msg.Message}
 		// 5xx and "in progress" conflicts on idempotent requests are worth another try; other 4xx are final.

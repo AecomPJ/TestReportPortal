@@ -19,6 +19,7 @@ func loadConfig() config {
 	cfg := config{
 		ledgerURL: os.Getenv("LEDGER_URL"),
 		actor:     os.Getenv("LEDGER_ACTOR"),
+		token:     strings.TrimSpace(os.Getenv("LEDGER_TOKEN")),
 	}
 	if cfg.ledgerURL == "" {
 		cfg.ledgerURL = "http://127.0.0.1:3000"
@@ -54,7 +55,7 @@ func newServer(cfg config) *mcp.Server {
 			"start_run で実行回を作成（端末情報を渡す）→ ケースごとに record_result で結果と証跡（スクリーンショット・logcat等）を記録 → finish_run で終了。" +
 			"ケースは case_key、結果は run_id + case_key で指定する。",
 	})
-	t := &tools{cfg: cfg, api: newLedgerClient(cfg.ledgerURL)}
+	t := &tools{cfg: cfg, api: newLedgerClient(cfg.ledgerURL, cfg.token)}
 	t.register(s)
 	return s
 }

@@ -27,6 +27,7 @@ go build -o ../.local/bin/ledger-mcp .
       "env": {
         "LEDGER_URL": "http://127.0.0.1:3000",
         "LEDGER_ACTOR": "Claude Code",
+        "LEDGER_TOKEN": "trp_...",
         "LEDGER_ATTACHMENT_DIRS": "/path/to/your-app/.artifacts:/tmp"
       }
     }
@@ -64,7 +65,8 @@ go build -o ../.local/bin/ledger-mcp .
 | 環境変数 | 既定値 | 内容 |
 |---|---|---|
 | `LEDGER_URL` | `http://127.0.0.1:3000` | ポータルのURL（`/api` は付けない） |
-| `LEDGER_ACTOR` | `AI agent (MCP)` | 編集履歴の `changed_by`、実行回の `executed_by`、添付の `uploaded_by` |
+| `LEDGER_TOKEN` | なし（必須） | 管理者が画面の「管理 → 機械用トークン」で発行したトークン。Gitに入るファイルには書かない |
+| `LEDGER_ACTOR` | `AI agent (MCP)` | 実行回の `executed_by`。編集履歴の `changed_by` と添付の `uploaded_by` は「トークン名（この値）」になる |
 | `LEDGER_ATTACHMENT_DIRS` | 起動ディレクトリとOSの一時ディレクトリ | 添付を許可するディレクトリ（`:` 区切り）。外のファイルはアップロードしない |
 
 ## ツール
@@ -122,10 +124,11 @@ finish_run(run_id=42)
 
 ```sh
 cd mcp
-LEDGER_URL=http://127.0.0.1:3000 go test ./...
+LEDGER_URL=http://127.0.0.1:3000 LEDGER_LOGIN_ID=... LEDGER_PASSWORD=... go test ./...   # 管理者のIDとパスワード
 ```
 
 ## セキュリティ上の注意
 
-ポータル自体には認証がありません。MCP サーバーは公開する操作を絞る入口であり、ポータルへのアクセス制御の代わりにはなりません。
+機械用トークンでは、アプリの作成・結果の復元・添付の削除・管理操作はできません（ポータル側で拒否します）。
+トークンが漏れたときは、画面の「管理 → 機械用トークン」で無効化してください。通信はHTTPです。
 ポータルはローカルまたは信頼できるネットワーク内でのみ使用してください。

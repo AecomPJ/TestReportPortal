@@ -75,6 +75,9 @@ erDiagram
 
 ## 1. 論理設計
 
+ログインと添付の削除で `users`・`sessions`・`api_tokens`・`attachment_deletions`・`activity_log` を追加した。
+列は `backend/schema.sql`、考え方は [ADR-0002](adr/0002-auth-and-attachment-deletion.md) を参照。
+
 初版は以下の6テーブルを基本とする。列の型・制約・インデックスはExcel棚卸しとMaestro PoC後に物理設計で確定する。
 
 ### 1.1 `apps` — テスト対象アプリ

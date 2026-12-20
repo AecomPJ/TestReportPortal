@@ -45,3 +45,28 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 );
 CREATE INDEX IF NOT EXISTS idempotency_created_idx ON idempotency_keys(created_at);
 ALTER TABLE apps DROP COLUMN IF EXISTS current_version;
+CREATE TABLE IF NOT EXISTS users (
+ id bigserial PRIMARY KEY, login_id text NOT NULL CHECK(length(trim(login_id))>0), display_name text NOT NULL DEFAULT '',
+ password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('member','admin')), is_active boolean NOT NULL DEFAULT true,
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_login_idx ON users(lower(login_id));
+CREATE TABLE IF NOT EXISTS sessions (
+ token_hash text PRIMARY KEY, user_id bigint NOT NULL REFERENCES users(id), created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_tokens (
+ id bigserial PRIMARY KEY, name text NOT NULL CHECK(length(trim(name))>0), token_hash text NOT NULL UNIQUE, created_by text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz, revoked_at timestamptz
+);
+-- attachment_id has no foreign key on purpose: the request outlives the attachment it deletes.
+CREATE TABLE IF NOT EXISTS attachment_deletions (
+ id bigserial PRIMARY KEY, attachment_id bigint NOT NULL, test_result_id bigint NOT NULL REFERENCES test_results(id), file_name text NOT NULL,
+ reason text NOT NULL CHECK(length(trim(reason))>0), status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+ requested_by text NOT NULL, requested_at timestamptz NOT NULL DEFAULT now(),
+ decided_by text NOT NULL DEFAULT '', decided_at timestamptz, decision_note text NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS deletions_pending_idx ON attachment_deletions(attachment_id) WHERE status='pending';
+CREATE TABLE IF NOT EXISTS activity_log (
+ id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), actor text NOT NULL, user_id bigint REFERENCES users(id), token_id bigint REFERENCES api_tokens(id),
+ action text NOT NULL, path text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'
+);

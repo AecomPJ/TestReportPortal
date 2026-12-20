@@ -2,6 +2,7 @@
 """Run against a running stack. Adds isolated smoke apps; never deletes user data."""
 import base64
 import csv
+import http.cookiejar
 import io
 import re
 import json
@@ -12,6 +13,22 @@ import urllib.request
 import urllib.error
 import uuid
 BASE = os.environ.get('LEDGER_URL', 'http://127.0.0.1:3000') + '/api'
+LOGIN_ID = os.environ.get('LEDGER_LOGIN_ID', '')
+PASSWORD = os.environ.get('LEDGER_PASSWORD', '')
+ACTOR = ''
+def new_session(): return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def setUpModule():
+    """Log in as an administrator; every urlopen below then sends the session cookie."""
+    global ACTOR
+    if not LOGIN_ID or not PASSWORD: raise SystemExit('LEDGER_LOGIN_ID と LEDGER_PASSWORD に管理者のIDとパスワードを設定してください')
+    urllib.request.install_opener(new_session())
+    ACTOR=call('/login','POST',{'login_id':LOGIN_ID,'password':PASSWORD})['display_name']
+def raw_call(opener, path, method='GET', body=None, headers=None):
+    """Return (status, body bytes, headers) for a given session, without raising on HTTP errors."""
+    req=urllib.request.Request(BASE+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Content-Type':'application/json',**(headers or {})})
+    try:
+        with opener.open(req,timeout=15) as r: return r.status,r.read(),r.headers
+    except urllib.error.HTTPError as e: return e.code,e.read(),e.headers
 def call(path, method='GET', body=None, expected=200):
     req = urllib.request.Request(BASE+path, method=method, data=None if body is None else json.dumps(body).encode(), headers={'Content-Type':'application/json'})
     try:
@@ -275,7 +292,7 @@ class CsvCases(unittest.TestCase):
         self.assertFalse(call(path+'/cases/by-key/C-1')['is_active'])
         self.assertEqual(call(path+'/cases/by-key/C-3')['title'],'新規')
         h2=call(f"/cases/{b['id']}/history")[0]
-        self.assertEqual((h2['reason'],h2['changed_by']),('CSVインポート: edit.csv','smoke'))
+        self.assertEqual((h2['reason'],h2['changed_by']),('CSVインポート: edit.csv',ACTOR))
         # Partial columns keep the stored values; one bad row rejects the whole file.
         bad=csv_bytes([dict(case_key='C-2',title='x',steps='s',expected_result='e',test_type='manual'),
                        dict(case_key='C-4',title='y',steps='s',expected_result='e',test_type='手動')],
@@ -338,4 +355,111 @@ class CsvRuns(unittest.TestCase):
         mixed=[rows[0],dict(rows[1],device_name='別端末')]
         self.assertEqual(import_csv(path+'/runs/import?tz=Asia/Tokyo',csv_bytes(mixed,fields),422)['summary']['errors'],2)
         self.assertEqual(len(call(path+'/runs')),2)
+class Access(unittest.TestCase):
+    """Login, roles, machine tokens, attachment deletion and the activity log."""
+    def member(self):
+        name='smoke-'+uuid.uuid4().hex[:8]
+        user=call('/users','POST',{'login_id':name,'password':'smoke-pass-1','role':'member'},201)
+        s=new_session()
+        self.assertEqual(raw_call(s,'/login','POST',{'login_id':name,'password':'smoke-pass-1'})[0],200)
+        self.addCleanup(lambda: call(f"/users/{user['id']}",'PATCH',{'is_active':False}))
+        return s,user
+    def result(self):
+        app=call('/apps','POST',{'name':'Smoke Access '+uuid.uuid4().hex[:8]},201)
+        case=call(f"/apps/{app['id']}/cases",'POST',dict(case_key='A-1',title='t',steps='s',expected_result='e',test_type='automated'),201)
+        run=call(f"/apps/{app['id']}/runs",'POST',{'run_type':'automated','case_ids':[case['id']]},201)
+        return app,run,call(f"/runs/{run['id']}")['results'][0]
+    def test_login_required(self):
+        anonymous=new_session()
+        for path in ['/apps','/runs/1','/attachments/1','/me','/users','/activity']: self.assertEqual(raw_call(anonymous,path)[0],401,path)
+        self.assertEqual(raw_call(anonymous,'/apps','POST',{'name':'x'})[0],401)
+        self.assertEqual(raw_call(anonymous,'/health')[0],200)
+        self.assertEqual(raw_call(anonymous,'/login','POST',{'login_id':LOGIN_ID,'password':'wrong-password'})[0],401)
+        self.assertEqual(raw_call(anonymous,'/login','POST',{'login_id':'no-such-user','password':'wrong-password'})[0],401)
+        self.assertEqual(raw_call(anonymous,'/apps',headers={'Cookie':'ledger_session=forged'})[0],401)
+        self.assertEqual(raw_call(anonymous,'/apps',headers={'Authorization':'Bearer trp_forged'})[0],401)
+    def test_users(self):
+        s,user=self.member()
+        for path,method,body in [('/users','GET',None),('/users','POST',{}),(f"/users/{user['id']}",'PATCH',{'role':'admin'}),('/tokens','GET',None),('/tokens','POST',{'name':'x'}),('/activity','GET',None),('/deletions','GET',None),('/deletions/1/approve','POST',{})]:
+            self.assertEqual(raw_call(s,path,method,body)[0],403,path)
+        self.assertNotIn('password_hash',json.dumps(call('/users')))
+        call('/users','POST',{'login_id':user['login_id'].upper(),'password':'smoke-pass-1','role':'member'},409)
+        call('/users','POST',{'login_id':'x'+uuid.uuid4().hex[:8],'password':'short','role':'member'},400)
+        # Changing the password signs out other sessions only.
+        other=new_session(); raw_call(other,'/login','POST',{'login_id':user['login_id'],'password':'smoke-pass-1'})
+        self.assertEqual(raw_call(s,'/me/password','PUT',{'current_password':'wrong','new_password':'smoke-pass-2'})[0],400)
+        self.assertEqual(raw_call(s,'/me/password','PUT',{'current_password':'smoke-pass-1','new_password':'smoke-pass-2'})[0],200)
+        self.assertEqual((raw_call(s,'/me')[0],raw_call(other,'/me')[0]),(200,401))
+        call(f"/users/{user['id']}",'PATCH',{'is_active':False})
+        self.assertEqual(raw_call(s,'/me')[0],401)
+        self.assertEqual(raw_call(s,'/login','POST',{'login_id':user['login_id'],'password':'smoke-pass-2'})[0],401)
+    def test_last_admin_stays(self):
+        admins=[u for u in call('/users') if u['role']=='admin' and u['is_active']]
+        if len(admins)!=1: self.skipTest('管理者が複数いる環境では確認しない')
+        call(f"/users/{admins[0]['id']}",'PATCH',{'role':'member'},400)
+        call(f"/users/{admins[0]['id']}",'PATCH',{'is_active':False},400)
+    def test_logout(self):
+        s,_=self.member()
+        self.assertEqual(raw_call(s,'/logout','POST',{})[0],200)
+        self.assertEqual(raw_call(s,'/me')[0],401)
+    def test_changed_by_is_the_caller(self):
+        _,_,r=self.result()
+        call(f"/results/{r['id']}",'PUT',{'status':'passed','changed_by':'someone else'})
+        self.assertEqual(call(f"/results/{r['id']}/history")[0]['changed_by'],ACTOR)
+    def test_machine_token(self):
+        app,run,r=self.result()
+        made=call('/tokens','POST',{'name':'Smoke CI'},201)
+        self.assertNotIn(made['token'],json.dumps(call('/tokens')))
+        s=new_session(); auth={'Authorization':'Bearer '+made['token']}
+        self.assertEqual(raw_call(s,f"/runs/{run['id']}",headers=auth)[0],200)
+        self.assertEqual(raw_call(s,f"/runs/{run['id']}/results/by-key/A-1",'PATCH',{'status':'passed','changed_by':'maestro-runner'},auth)[0],200)
+        self.assertEqual(call(f"/results/{r['id']}/history")[0]['changed_by'],'Smoke CI（maestro-runner）')
+        for path,method,body in [('/apps','POST',{'name':'x'}),(f"/apps/{app['id']}",'PUT',{'name':'x'}),('/users','GET',None),('/activity','GET',None),('/tokens','POST',{'name':'x'}),('/attachments/1/deletion','POST',{'reason':'x'}),('/me/password','PUT',{})]:
+            self.assertEqual(raw_call(s,path,method,body,auth)[0],403,path)
+        call(f"/tokens/{made['id']}/revoke",'POST',{})
+        self.assertEqual(raw_call(s,'/apps',headers=auth)[0],401)
+    def test_attachment_deletion(self):
+        _,run,r=self.result()
+        member,user=self.member()
+        a=upload(f"/results/{r['id']}/attachments",'face.txt',b'face')
+        b=upload(f"/results/{r['id']}/attachments",'keep.txt',b'keep')
+        url=f"/attachments/{a['id']}"
+        status,body,headers=raw_call(member,url)
+        self.assertEqual((status,body,headers['Cache-Control']),(200,b'face','no-store'))
+        self.assertEqual(raw_call(member,url+'/deletion','POST',{'reason':' '})[0],400)
+        status,body,_=raw_call(member,url+'/deletion','POST',{'reason':'顔が写っている'})
+        self.assertEqual(status,201); request=json.loads(body)
+        self.assertEqual((request['status'],request['requested_by']),('pending',user['login_id']))
+        self.assertEqual(raw_call(member,url+'/deletion','POST',{'reason':'再'})[0],409)
+        # Hidden from members at once, including the requester; an administrator can still check it.
+        self.assertEqual(raw_call(member,url)[0],403)
+        self.assertEqual(raw_call(urllib.request._opener,url)[0],200)
+        shown={x['id']:x for x in call(f"/runs/{run['id']}")['results'][0]['attachments']}
+        self.assertEqual(shown[a['id']]['deletion']['reason'],'顔が写っている')
+        self.assertIsNone(shown[b['id']]['deletion'])
+        # Rejecting brings it back, approving removes it for good.
+        call(f"/deletions/{request['id']}/reject",'POST',{'note':'確認済み'})
+        self.assertEqual(raw_call(member,url)[0],200)
+        again=call(url+'/deletion','POST',{'reason':'やはり削除'},201)
+        call(f"/deletions/{again['id']}/approve",'POST',{})
+        call(f"/deletions/{again['id']}/approve",'POST',{},409)
+        call(f"/deletions/{again['id']}/reject",'POST',{},409)
+        call(url,expected=404)
+        self.assertEqual([x['id'] for x in call(f"/runs/{run['id']}")['results'][0]['attachments']],[b['id']])
+        record=next(d for d in call('/deletions') if d['id']==again['id'])
+        self.assertEqual((record['status'],record['file_name'],record['decided_by'],record['case_key']),('approved','face.txt',ACTOR,'A-1'))
+        actions=[(x['actor'],x['action']) for x in call('/activity')]
+        for want in [(user['login_id'],'添付の削除を申請'),(ACTOR,'添付の削除を却下'),(ACTOR,'添付の削除を承認'),(ACTOR,'ファイルを添付')]: self.assertIn(want,actions)
+    def test_activity_log(self):
+        before=call('/activity')[0]['id']
+        app,run,_=self.result()
+        raw_call(new_session(),'/login','POST',{'login_id':'nobody','password':'secret-typo'})
+        call('/apps','POST',{'name':' '},400)
+        entries=[x for x in call('/activity') if x['id']>before]
+        actions=[x['action'] for x in entries]
+        for want in ['アプリを追加','テスト項目を追加','実行回を作成','ログイン失敗']: self.assertIn(want,actions)
+        self.assertEqual(actions.count('アプリを追加'),1) # the rejected request is not a change
+        self.assertNotIn('secret-typo',json.dumps(entries))
+        self.assertTrue(all(x['id']<before for x in call(f'/activity?before={before}')))
+
 if __name__=='__main__':unittest.main(verbosity=2)
