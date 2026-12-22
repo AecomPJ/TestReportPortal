@@ -1,7 +1,0 @@
-# フロントをローカルの Vite（npm run dev）で動かすときの追加設定。
-# APIをループバックの8080に公開し、Viteの /api プロキシ（既定 127.0.0.1:8080）から届くようにする。
-#   docker compose -f compose.yaml -f compose.dev.yaml up -d db api
-services:
-  api:
-    ports:
-      - "127.0.0.1:8080:8080"
