@@ -60,12 +60,20 @@ func TestWorkflow(t *testing.T) {
 	if n := len(cases["cases"].([]any)); n != 2 {
 		t.Fatalf("cases=%d", n)
 	}
+	if err := api.send(ctx, "POST", fmt.Sprintf("/apps/%d/versions", a.ID),
+		map[string]any{"version": "1.2.3", "use_catalog": true}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	versionCases := call(t, ctx, session, "list_cases", map[string]any{"app": appRef, "app_version": "1.2.3"}, false)
+	if n := len(versionCases["cases"].([]any)); n != 2 || versionCases["test_suite_version_id"] == nil {
+		t.Fatalf("version case list: %v", versionCases)
+	}
 	// Validation errors come back as tool errors the agent can read.
 	msg := callErr(t, ctx, session, "upsert_case", map[string]any{"app": appRef, "case_key": "X", "title": "x", "steps": "s", "expected_result": "e", "test_type": "robot"})
 	if !strings.Contains(msg, "test_type") {
 		t.Fatal(msg)
 	}
-	msg = callErr(t, ctx, session, "start_run", map[string]any{"app": appRef, "case_keys": []string{"NOPE-1"}})
+	msg = callErr(t, ctx, session, "start_run", map[string]any{"app": appRef, "case_keys": []string{"NOPE-1"}, "app_version": "1.2.3"})
 	if !strings.Contains(msg, "NOPE-1") {
 		t.Fatal(msg)
 	}

@@ -83,7 +83,7 @@ func (s *server) exportRuns(c echo.Context) error {
 		return err
 	}
 	rows, err := s.db.Query(c.Request().Context(), `SELECT r.id,r.run_type,r.started_at,r.finished_at,r.runner_name,r.executed_by,r.app_version,
-		r.device_name,r.android_version,r.notes,r.summary,t.case_key,coalesce(res.case_snapshot->>'title',''),res.status,res.actual_result,res.comment,
+		r.device_name,r.android_version,r.notes,r.summary,CASE WHEN r.test_suite_version_id IS NULL THEN t.case_key ELSE res.case_snapshot->>'case_key' END,coalesce(res.case_snapshot->>'title',''),res.status,res.actual_result,res.comment,
 		(SELECT count(*) FROM attachments a WHERE a.test_result_id=res.id),res.updated_at
 		FROM test_runs r JOIN test_results res ON res.test_run_id=r.id JOIN test_cases t ON t.id=res.test_case_id
 		WHERE r.app_id=$1 AND ($2::timestamptz IS NULL OR r.started_at>=$2) AND ($3::timestamptz IS NULL OR r.started_at<$3)
@@ -123,6 +123,7 @@ type runGroup struct {
 type existingRun struct {
 	ID                 int64
 	RunType            string
+	Versioned          bool
 	Started            time.Time
 	Finished           *time.Time
 	text               map[string]string
@@ -145,6 +146,7 @@ type newRunRow struct {
 	status, actual, comment string
 }
 type newRun struct {
+	version  appVersion
 	ref      string
 	runType  string
 	started  time.Time
@@ -193,7 +195,7 @@ func (s *server) importRuns(c echo.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = appName(c, tx, app); err != nil {
+	if err = lockApp(ctx, tx, app); err != nil {
 		return err
 	}
 
@@ -215,6 +217,11 @@ func (s *server) importRuns(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	managed, err := hasAppVersions(ctx, tx, app)
+	if err != nil {
+		return err
+	}
+	suiteCases := map[int64]map[string]caseRef{}
 	report := newImportReport(dryRun)
 	rowReports := map[int]*importRow{}
 	for _, row := range table.Rows {
@@ -247,7 +254,29 @@ func (s *server) importRuns(c echo.Context) error {
 		case g.ref == "":
 			failAll(g, "run_id は必須です（新しい実行回は NEW-1 のように指定）")
 		case strings.HasPrefix(g.ref, newRunPrefix):
-			nr, msg := planNewRun(g, first, loc, cases, fail)
+			selectedCases := cases
+			var version appVersion
+			if managed {
+				value, _ := first.Get("app_version")
+				version, err = findAppVersion(ctx, tx, app, value)
+				if errors.Is(err, pgx.ErrNoRows) {
+					failAll(g, "新しい実行回には登録済みの app_version を指定してください")
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				selectedCases = suiteCases[version.SuiteID]
+				if selectedCases == nil {
+					selectedCases, err = caseRefs(ctx, tx, `SELECT case_snapshot->>'case_key',test_case_id,true
+						FROM test_suite_version_cases WHERE test_suite_version_id=$1`, version.SuiteID)
+					if err != nil {
+						return err
+					}
+					suiteCases[version.SuiteID] = selectedCases
+				}
+			}
+			nr, msg := planNewRun(g, first, loc, selectedCases, fail)
 			if msg != "" {
 				failAll(g, msg)
 				continue
@@ -256,6 +285,10 @@ func (s *server) importRuns(c echo.Context) error {
 				if r := rowReports[row.Line]; r.Action == "" {
 					r.Action = "created"
 				}
+			}
+			nr.version = version
+			if version.ID != 0 {
+				nr.text["app_version"] = version.Version
 			}
 			creates = append(creates, nr)
 		default:
@@ -369,17 +402,22 @@ func (s *server) importRuns(c echo.Context) error {
 	created := map[string]int64{}
 	for _, nr := range creates {
 		var runID int64
-		err = tx.QueryRow(ctx, `INSERT INTO test_runs(app_id,run_type,runner_name,executed_by,started_at,finished_at,app_version,device_name,android_version,notes,summary)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, app, nr.runType, nr.text["runner_name"], nr.text["executed_by"], nr.started, nr.finished,
-			nr.text["app_version"], nr.text["device_name"], nr.text["android_version"], nr.text["notes"], nr.text["summary"]).Scan(&runID)
+		var versionID, suiteID *int64
+		if nr.version.ID != 0 {
+			versionID, suiteID = &nr.version.ID, &nr.version.SuiteID
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO test_runs(app_id,run_type,runner_name,executed_by,started_at,finished_at,app_version,device_name,android_version,notes,summary,app_version_id,test_suite_version_id)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, app, nr.runType, nr.text["runner_name"], nr.text["executed_by"], nr.started, nr.finished,
+			nr.text["app_version"], nr.text["device_name"], nr.text["android_version"], nr.text["notes"], nr.text["summary"], versionID, suiteID).Scan(&runID)
 		if err != nil {
 			return err
 		}
 		for _, row := range nr.rows {
-			// Like POST /api/apps/:app/runs, the snapshot is the case definition at import time.
 			after, e := object(ctx, tx, `INSERT INTO test_results(test_run_id,test_case_id,status,actual_result,comment,case_snapshot)
-				SELECT $1,t.id,$3,$4,$5,to_jsonb(t) FROM test_cases t WHERE t.id=$2 RETURNING to_jsonb(test_results)`,
-				runID, row.caseID, row.status, row.actual, row.comment)
+				SELECT $1,t.id,$3,$4,$5,CASE WHEN $6::bigint IS NULL THEN to_jsonb(t) ELSE item.case_snapshot END
+				FROM test_cases t LEFT JOIN test_suite_version_cases item ON item.test_case_id=t.id AND item.test_suite_version_id=$6
+				WHERE t.id=$2 RETURNING to_jsonb(test_results)`,
+				runID, row.caseID, row.status, row.actual, row.comment, suiteID)
 			if e != nil {
 				return e
 			}
@@ -423,7 +461,11 @@ type caseRef struct {
 }
 
 func activeCaseIDs(ctx context.Context, tx pgx.Tx, app int64) (map[string]caseRef, error) {
-	rows, err := tx.Query(ctx, "SELECT case_key,id,is_active FROM test_cases WHERE app_id=$1 FOR SHARE", app)
+	return caseRefs(ctx, tx, "SELECT case_key,id,is_active FROM test_cases WHERE app_id=$1 FOR SHARE", app)
+}
+
+func caseRefs(ctx context.Context, tx pgx.Tx, sql string, id int64) (map[string]caseRef, error) {
+	rows, err := tx.Query(ctx, sql, id)
 	if err != nil {
 		return nil, err
 	}
@@ -443,16 +485,16 @@ func activeCaseIDs(ctx context.Context, tx pgx.Tx, app int64) (map[string]caseRe
 func loadRun(ctx context.Context, tx pgx.Tx, app, runID int64) (*existingRun, error) {
 	er := &existingRun{ID: runID, text: map[string]string{}, results: map[string]existingResult{}}
 	var runner, by, version, device, android, notes, summary string
-	err := tx.QueryRow(ctx, `SELECT run_type,started_at,finished_at,runner_name,executed_by,app_version,device_name,android_version,notes,summary
+	err := tx.QueryRow(ctx, `SELECT run_type,started_at,finished_at,runner_name,executed_by,app_version,device_name,android_version,notes,summary,test_suite_version_id IS NOT NULL
 		FROM test_runs WHERE id=$1 AND app_id=$2 FOR UPDATE`, runID, app).Scan(&er.RunType, &er.Started, &er.Finished,
-		&runner, &by, &version, &device, &android, &notes, &summary)
+		&runner, &by, &version, &device, &android, &notes, &summary, &er.Versioned)
 	if err != nil {
 		return nil, err
 	}
 	er.text = map[string]string{"runner_name": runner, "executed_by": by, "app_version": version, "device_name": device,
 		"android_version": android, "notes": notes, "summary": summary}
-	rows, err := tx.Query(ctx, `SELECT res.id,t.case_key,res.status,res.actual_result,res.comment FROM test_results res
-		JOIN test_cases t ON t.id=res.test_case_id WHERE res.test_run_id=$1 FOR UPDATE OF res`, runID)
+	rows, err := tx.Query(ctx, `SELECT res.id,CASE WHEN $2 THEN res.case_snapshot->>'case_key' ELSE t.case_key END,res.status,res.actual_result,res.comment FROM test_results res
+		JOIN test_cases t ON t.id=res.test_case_id WHERE res.test_run_id=$1 FOR UPDATE OF res`, runID, er.Versioned)
 	if err != nil {
 		return nil, err
 	}
@@ -509,6 +551,9 @@ func planRunUpdate(er *existingRun, row csvRow, loc *time.Location) (map[string]
 			v = preserveCSVText(er.text[col.db], v)
 			if v == er.text[col.db] {
 				continue
+			}
+			if er.Versioned && col.db == "app_version" {
+				return nil, "版を指定して作成した実行の app_version は変更できません"
 			}
 			changes[col.csv] = [2]string{er.text[col.db], v}
 			er.newText[col.db] = v

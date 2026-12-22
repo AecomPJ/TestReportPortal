@@ -70,3 +70,39 @@ CREATE TABLE IF NOT EXISTS activity_log (
  id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), actor text NOT NULL, user_id bigint REFERENCES users(id), token_id bigint REFERENCES api_tokens(id),
  action text NOT NULL, path text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'
 );
+
+-- Published suite revisions are append-only. An app version can advance its pointer
+-- without changing the revision referenced by existing runs or other app versions.
+CREATE TABLE IF NOT EXISTS test_suite_versions (
+ id bigserial PRIMARY KEY, app_id bigint NOT NULL REFERENCES apps(id), parent_id bigint,
+ created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(app_id,id),
+ FOREIGN KEY(app_id,parent_id) REFERENCES test_suite_versions(app_id,id)
+);
+CREATE TABLE IF NOT EXISTS app_versions (
+ id bigserial PRIMARY KEY, app_id bigint NOT NULL REFERENCES apps(id),
+ version text NOT NULL CHECK(version<>'' AND version=trim(version)),
+ test_suite_version_id bigint NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(app_id,version), UNIQUE(app_id,id,version),
+ FOREIGN KEY(app_id,test_suite_version_id) REFERENCES test_suite_versions(app_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cases_app_id_idx ON test_cases(app_id,id);
+CREATE TABLE IF NOT EXISTS test_suite_version_cases (
+ app_id bigint NOT NULL, test_suite_version_id bigint NOT NULL, test_case_id bigint NOT NULL,
+ case_snapshot jsonb NOT NULL,
+ PRIMARY KEY(test_suite_version_id,test_case_id),
+ FOREIGN KEY(app_id,test_suite_version_id) REFERENCES test_suite_versions(app_id,id),
+ FOREIGN KEY(app_id,test_case_id) REFERENCES test_cases(app_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS suite_cases_key_idx ON test_suite_version_cases(test_suite_version_id,(case_snapshot->>'case_key'));
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS app_version_id bigint;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS test_suite_version_id bigint;
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='runs_app_version_fk' AND conrelid='test_runs'::regclass) THEN
+  ALTER TABLE test_runs
+   ADD CONSTRAINT runs_app_version_fk FOREIGN KEY(app_id,app_version_id,app_version) REFERENCES app_versions(app_id,id,version),
+   ADD CONSTRAINT runs_suite_version_fk FOREIGN KEY(app_id,test_suite_version_id) REFERENCES test_suite_versions(app_id,id),
+   ADD CONSTRAINT runs_version_pair CHECK ((app_version_id IS NULL) = (test_suite_version_id IS NULL));
+ END IF;
+END;
+$$;

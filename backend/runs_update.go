@@ -39,7 +39,9 @@ func (s *server) updateRun(c echo.Context) error {
 	}
 	defer tx.Rollback(ctx)
 	var started time.Time
-	err = tx.QueryRow(ctx, "SELECT started_at FROM test_runs WHERE id=$1 FOR UPDATE", key).Scan(&started)
+	var version string
+	var versioned bool
+	err = tx.QueryRow(ctx, "SELECT started_at,app_version,app_version_id IS NOT NULL FROM test_runs WHERE id=$1 FOR UPDATE", key).Scan(&started, &version, &versioned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return echo.NewHTTPError(404, "実行回が見つかりません")
 	}
@@ -48,6 +50,9 @@ func (s *server) updateRun(c echo.Context) error {
 	}
 	if v.Finished != nil && v.Finished.Before(started) {
 		return echo.NewHTTPError(400, "終了日時は開始日時以降にしてください")
+	}
+	if versioned && v.Version != nil && *v.Version != version {
+		return echo.NewHTTPError(400, "版を指定して作成した実行のアプリバージョンは変更できません")
 	}
 	// NULL parameters keep the current value.
 	b, err := object(ctx, tx, `UPDATE test_runs SET
