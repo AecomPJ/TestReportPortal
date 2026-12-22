@@ -254,7 +254,7 @@ func readInRoot(dir, rel, shown string, budget int64) ([]byte, error) {
 type listAppsIn struct{}
 
 type listCasesIn struct {
-	AppVersion      string `json:"app_version,omitempty" jsonschema:"指定したアプリ版の確定済みテスト項目を取得"`
+	AppVersion      string `json:"app_version,omitempty" jsonschema:"指定したアプリバージョンの確定済みテスト項目を取得"`
 	App             string `json:"app" jsonschema:"アプリID、アプリ名、またはパッケージ名"`
 	IncludeInactive bool   `json:"include_inactive,omitempty" jsonschema:"trueなら無効化されたケースも含める（既定false）"`
 }

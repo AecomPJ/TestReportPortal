@@ -141,7 +141,7 @@ func (s *server) registerAppVersion(c echo.Context) error {
 	suiteID := source.SuiteID
 	if input.UseCatalog {
 		if len(versions) != 0 {
-			return echo.NewHTTPError(409, "テスト一覧を初期値にできるのは最初のアプリ版だけです")
+			return echo.NewHTTPError(409, "テスト一覧を初期値にできるのは最初のアプリバージョンだけです")
 		}
 		err = tx.QueryRow(ctx, "INSERT INTO test_suite_versions(app_id) VALUES($1) RETURNING id", app).Scan(&suiteID)
 		if err != nil {
@@ -154,7 +154,7 @@ func (s *server) registerAppVersion(c echo.Context) error {
 		}
 	}
 	if suiteID == 0 {
-		return echo.NewHTTPError(400, "引き継ぎ元のアプリ版を選択してください")
+		return echo.NewHTTPError(400, "引き継ぎ元のアプリバージョンを選択してください")
 	}
 	result, err := object(ctx, tx, `INSERT INTO app_versions(app_id,version,test_suite_version_id)
 		VALUES($1,$2,$3) RETURNING to_jsonb(app_versions)`, app, input.Version, suiteID)

@@ -745,7 +745,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
   }
   function registerVersion() {
     Modal({
-      title: "アプリ版を登録",
+      title: "アプリバージョンを登録",
       fields: [
         field("version", "アプリバージョン（例 v3.1）", "", true),
         {
@@ -895,7 +895,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
         field("runner_name", "実行ツール（Maestro など）"),
         ...(!source ? [versionField] : []),
         field("device_name", "端末名"),
-        field("android_version", "Android版"),
+        field("android_version", "Androidバージョン"),
         field("executed_by", "実行者", user.display_name),
         field(
           "started_at",
@@ -1113,7 +1113,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                       アプリ情報を編集
                     </button>
                     <button disabled={busy} onClick={() => Tab("versions")}>
-                      アプリ版
+                      アプリバージョン
                     </button>
                     <button
                       className="primary"
@@ -1135,13 +1135,13 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
               ) : tab === "versions" ? (
                 <>
                   <div className="section-title">
-                    <h2>アプリ版</h2>
+                    <h2>アプリバージョン</h2>
                     <button
                       className="primary"
                       disabled={busy}
                       onClick={registerVersion}
                     >
-                      ＋ アプリ版を登録
+                      ＋ アプリバージョンを登録
                     </button>
                   </div>
                   {versions.length > 0 && (
@@ -1524,7 +1524,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                               <th>開始日時</th>
                               <th>実行者</th>
                               <th>端末 / Android</th>
-                              <th>アプリ版</th>
+                              <th>アプリバージョン</th>
                               <th className="num">項目数</th>
                             </tr>
                           </thead>
