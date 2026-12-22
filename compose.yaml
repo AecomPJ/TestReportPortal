@@ -25,6 +25,9 @@ services:
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
     volumes:
       - attachments:/data/attachments
+    # ローカルの Vite（npm run dev）の /api プロキシから届くよう、このPCにだけ公開する
+    ports:
+      - "127.0.0.1:8080:8080"
     depends_on:
       db:
         condition: service_healthy
