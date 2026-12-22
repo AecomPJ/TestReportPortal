@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -253,6 +254,7 @@ func readInRoot(dir, rel, shown string, budget int64) ([]byte, error) {
 type listAppsIn struct{}
 
 type listCasesIn struct {
+	AppVersion      string `json:"app_version,omitempty" jsonschema:"指定したアプリ版の確定済みテスト項目を取得"`
 	App             string `json:"app" jsonschema:"アプリID、アプリ名、またはパッケージ名"`
 	IncludeInactive bool   `json:"include_inactive,omitempty" jsonschema:"trueなら無効化されたケースも含める（既定false）"`
 }
@@ -342,6 +344,17 @@ func (t *tools) listCases(ctx context.Context, _ *mcp.CallToolRequest, in listCa
 	if err != nil {
 		return nil, nil, err
 	}
+	if in.AppVersion != "" {
+		var suite struct {
+			ID    int64      `json:"test_suite_version_id"`
+			Cases []testCase `json:"cases"`
+		}
+		path := fmt.Sprintf("/apps/%d/version-cases?app_version=%s", a.ID, url.QueryEscape(in.AppVersion))
+		if err = t.api.get(ctx, path, &suite); err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]any{"app": a, "test_suite_version_id": suite.ID, "cases": suite.Cases})
+	}
 	var cases []testCase
 	if err = t.api.get(ctx, fmt.Sprintf("/apps/%d/cases", a.ID), &cases); err != nil {
 		return nil, nil, err
@@ -409,7 +422,6 @@ func (t *tools) startRun(ctx context.Context, _ *mcp.CallToolRequest, in startRu
 		return nil, nil, err
 	}
 	seen := map[string]bool{}
-	ids := make([]int64, 0, len(in.CaseKeys))
 	for _, k := range in.CaseKeys {
 		// Keys are matched exactly as stored by the portal, surrounding whitespace included.
 		if err := required("case_keys[]", k); err != nil {
@@ -419,14 +431,7 @@ func (t *tools) startRun(ctx context.Context, _ *mcp.CallToolRequest, in startRu
 			return nil, nil, fmt.Errorf("case_keys に %q が重複しています", k)
 		}
 		seen[k] = true
-		c, err := t.caseByKey(ctx, a.ID, k)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !c.IsActive {
-			return nil, nil, fmt.Errorf("ケース %q は無効化されているため実行できません", k)
-		}
-		ids = append(ids, c.ID)
+
 	}
 	key := in.IdempotencyKey
 	if key == "" {
@@ -434,7 +439,7 @@ func (t *tools) startRun(ctx context.Context, _ *mcp.CallToolRequest, in startRu
 	}
 	body := map[string]any{
 		"run_type": in.RunType, "runner_name": in.RunnerName, "executed_by": t.cfg.actor, "app_version": in.AppVersion,
-		"device_name": in.DeviceName, "android_version": in.AndroidVersion, "notes": in.Notes, "case_ids": ids,
+		"device_name": in.DeviceName, "android_version": in.AndroidVersion, "notes": in.Notes, "case_keys": in.CaseKeys,
 	}
 	if started != nil {
 		body["started_at"] = started

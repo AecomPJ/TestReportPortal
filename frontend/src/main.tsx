@@ -508,7 +508,37 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
     [runs, R] = useState<Row[]>([]),
     [run, Run] = useState<Row | null>(null),
     [tab, Tab] = useState("cases"),
-    [pending, Pending] = useState(0);
+    [pending, Pending] = useState(0),
+    [versions, Versions] = useState<Row[]>([]),
+    [selectedVersionID, SelectVersion] = useState(0),
+    [suite, Suite] = useState<{
+      test_suite_version_id: number;
+      cases: Row[];
+    } | null>(null),
+    [suiteError, SuiteError] = useState("");
+  const version = versions.find((v) => v.id === selectedVersionID);
+  const suiteID = version?.test_suite_version_id;
+  const versionName = version?.version;
+  const versionCases =
+    suite?.test_suite_version_id === suiteID ? suite?.cases : undefined;
+  useEffect(() => {
+    Suite(null);
+    SuiteError("");
+    if (!appID || !versionName) return;
+    let current = true;
+    api(
+      `/apps/${appID}/version-cases?app_version=${encodeURIComponent(versionName)}`,
+    )
+      .then((data) => {
+        if (current) Suite(data);
+      })
+      .catch((e: Error) => {
+        if (current) SuiteError(e.message);
+      });
+    return () => {
+      current = false;
+    };
+  }, [appID, versionName, suiteID]);
   const admin = user.role === "admin";
   const [search, Search] = useState(""),
     [status, Status] = useState(""),
@@ -635,11 +665,19 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       },
     });
   }
+  async function refreshVersions(id = appID) {
+    const rows: Row[] = await api(`/apps/${id}/versions`);
+    Versions(rows);
+    SelectVersion((previous) =>
+      rows.some((v) => v.id === previous) ? previous : rows[0]?.id || 0,
+    );
+  }
   async function refresh(id = appID) {
     if (!id) return;
     const [c, r] = await Promise.all([
       api(`/apps/${id}/cases`),
       api(`/apps/${id}/runs`),
+      refreshVersions(id),
     ]);
     C(c);
     R(r);
@@ -658,6 +696,8 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
     Run(null);
     C([]);
     R([]);
+    Versions([]);
+    SelectVersion(0);
     void act(() => refresh(appID));
   }, [appID]);
   function editApp(a?: Row) {
@@ -694,11 +734,95 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       ].map((k) => [k, c[k]]),
     );
   }
-  function editCase(c?: Row) {
+  function registerVersion() {
     Modal({
-      title: c ? "テスト項目を編集" : "テスト項目を追加",
+      title: "アプリ版を登録",
       fields: [
-        field("case_key", "識別子（アプリ内で一意）", c?.case_key, true),
+        field("version", "アプリバージョン（例 v3.1）", "", true),
+        {
+          key: "source",
+          label: "引き継ぎ元",
+          options: versions.length
+            ? [
+                ["", "自動（同じメジャー版の直前の版）"],
+                ...versions.map((v): [string, string] => [
+                  String(v.id),
+                  v.version,
+                ]),
+              ]
+            : [["catalog", "現在有効なテスト一覧を使う"]],
+        },
+      ],
+      submit: async (v) => {
+        const saved = await api(`/apps/${appID}/versions`, "POST", {
+          version: v.version,
+          source_version_id: Number(v.source) || undefined,
+          use_catalog: v.source === "catalog",
+        });
+        await refreshVersions();
+        SelectVersion(saved.id);
+        Tab("versions");
+      },
+    });
+  }
+  async function changeVersionCase(
+    caseID: number,
+    action: string,
+    changes?: Row,
+  ) {
+    try {
+      await api(`/apps/${appID}/version-cases/${caseID}`, "POST", {
+        app_version: versionName,
+        test_suite_version_id: suiteID,
+        action,
+        case: changes,
+      });
+    } finally {
+      await refreshVersions();
+    }
+  }
+  function includeVersionCase() {
+    const included = new Set(versionCases?.map((c) => c.id));
+    Modal({
+      title: `${versionName} にテスト項目を追加`,
+      fields: [
+        {
+          key: "case_id",
+          label: "テスト一覧の項目",
+          required: true,
+          options: [
+            ["", "選択してください"],
+            ...active
+              .filter((c) => !included.has(c.id))
+              .map((c): [string, string] => [
+                String(c.id),
+                `${c.case_key} / ${c.title}`,
+              ]),
+          ],
+        },
+      ],
+      submit: async (v) => changeVersionCase(Number(v.case_id), "include"),
+    });
+  }
+  function excludeVersionCase(c: Row) {
+    Modal({
+      title: `${versionName} から「${c.title}」を除外`,
+      fields: [],
+      submitLabel: "除外する",
+      submit: async () => changeVersionCase(c.id, "exclude"),
+    });
+  }
+  function editCase(c?: Row, forVersion = false) {
+    Modal({
+      title: forVersion
+        ? `${versionName} のテスト項目を編集`
+        : c
+          ? "テスト項目を編集"
+          : "テスト項目を追加",
+      fields: [
+        ...(forVersion
+          ? []
+          : [field("case_key", "識別子（アプリ内で一意）", c?.case_key, true)]),
         field("category", "カテゴリ", c?.category),
         field("title", "テスト項目名", c?.title, true),
         field("precondition", "事前条件", c?.precondition, false, "textarea"),
@@ -716,9 +840,13 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
           value: c?.test_type || "manual",
           options: [...methods, ["both", "手動・自動"]],
         },
-        field("reason", "編集理由"),
+        ...(forVersion ? [] : [field("reason", "編集理由")]),
       ],
       submit: async (v) => {
+        if (forVersion && c) {
+          await changeVersionCase(c.id, "edit", v);
+          return;
+        }
         await api(
           c ? `/cases/${c.id}` : `/apps/${appID}/cases`,
           c ? "PUT" : "POST",
@@ -732,18 +860,31 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       },
     });
   }
-  function addRun() {
+  function addRun(source?: Row) {
+    const versionField: Field = versions.length
+      ? {
+          key: "app_version",
+          label: "アプリのバージョン",
+          required: true,
+          options: [
+            ["", "選択してください"],
+            ...versions.map((v): [string, string] => [v.version, v.version]),
+          ],
+        }
+      : field("app_version", "アプリのバージョン");
     Modal({
-      title: "テスト実行を作成",
+      title: source
+        ? `実行 #${source.id} を再実行（${source.app_version}）`
+        : "テスト実行を作成",
       fields: [
         {
           key: "run_type",
           label: "実行方法",
-          value: "manual",
+          value: source?.run_type || "manual",
           options: methods,
         },
         field("runner_name", "実行ツール（Maestro など）"),
-        field("app_version", "アプリのバージョン"),
+        ...(!source ? [versionField] : []),
         field("device_name", "端末名"),
         field("android_version", "Android版"),
         field("executed_by", "実行者", user.display_name),
@@ -762,7 +903,9 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
           started_at: v.started_at
             ? new Date(v.started_at).toISOString()
             : undefined,
-          case_ids: active.map((c) => c.id),
+          case_ids:
+            source || versions.length ? undefined : active.map((c) => c.id),
+          source_run_id: source?.id,
         });
         await refresh();
         await openRun(r.id);
@@ -960,10 +1103,13 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                     <button disabled={busy} onClick={() => editApp(current)}>
                       アプリ情報を編集
                     </button>
+                    <button disabled={busy} onClick={() => Tab("versions")}>
+                      アプリ版
+                    </button>
                     <button
                       className="primary"
-                      disabled={busy || !active.length}
-                      onClick={addRun}
+                      disabled={busy || (!versions.length && !active.length)}
+                      onClick={() => addRun()}
                     >
                       ＋ テスト実行を作成
                     </button>
@@ -977,6 +1123,95 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                     左の「アプリを追加」から、テスト対象のアプリを登録できます。
                   </p>
                 </div>
+              ) : tab === "versions" ? (
+                <>
+                  <div className="section-title">
+                    <h2>アプリ版</h2>
+                    <button
+                      className="primary"
+                      disabled={busy}
+                      onClick={registerVersion}
+                    >
+                      ＋ アプリ版を登録
+                    </button>
+                  </div>
+                  {versions.length > 0 && (
+                    <>
+                      <label>
+                        アプリバージョン
+                        <select
+                          value={selectedVersionID}
+                          onChange={(e) =>
+                            SelectVersion(Number(e.target.value))
+                          }
+                        >
+                          {versions.map((v) => (
+                            <option value={v.id} key={v.id}>
+                              {v.version}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {versionCases && (
+                        <>
+                          <div className="section-title">
+                            <h3>テスト項目（{versionCases.length}件）</h3>
+                            <button
+                              disabled={
+                                busy ||
+                                !active.some(
+                                  (c) =>
+                                    !versionCases.some(
+                                      (item) => item.id === c.id,
+                                    ),
+                                )
+                              }
+                              onClick={includeVersionCase}
+                            >
+                              テスト一覧から追加
+                            </button>
+                          </div>
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>識別子</th>
+                                <th>テスト項目</th>
+                                <th>操作</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {versionCases.map((c) => (
+                                <tr key={c.id}>
+                                  <td>{c.case_key}</td>
+                                  <td>{c.title}</td>
+                                  <td>
+                                    <button
+                                      disabled={busy}
+                                      onClick={() => editCase(c, true)}
+                                    >
+                                      編集
+                                    </button>{" "}
+                                    <button
+                                      disabled={busy}
+                                      onClick={() => excludeVersionCase(c)}
+                                    >
+                                      除外
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </>
+                      )}
+                      {suiteError && (
+                        <p role="alert" className="error">
+                          {suiteError}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </>
               ) : (
                 <>
                   <div className="stats">
@@ -1357,6 +1592,11 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                             {run.app_version || "—"}
                           </p>
                           <p>{run.notes}</p>
+                          {run.test_suite_version_id && (
+                            <button disabled={busy} onClick={() => addRun(run)}>
+                              同じテスト内容で再実行
+                            </button>
+                          )}
                           <div className="filters" id="result-list">
                             <select
                               aria-label="実行結果を絞り込み"
@@ -1529,6 +1769,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                       name={f.key}
                       aria-label={f.label}
                       defaultValue={f.value}
+                      required={f.required}
                     >
                       {f.options.map(([k, v]) => (
                         <option key={k} value={k}>

@@ -6,6 +6,13 @@
 
 ```mermaid
 erDiagram
+    apps ||--o{ app_versions : "app_id"
+    apps ||--o{ test_suite_versions : "app_id"
+    test_suite_versions ||--o{ app_versions : "test_suite_version_id"
+    test_suite_versions ||--o{ test_suite_version_cases : "test_suite_version_id"
+    test_cases ||--o{ test_suite_version_cases : "test_case_id"
+    app_versions o|--o{ test_runs : "app_version_id"
+    test_suite_versions o|--o{ test_runs : "test_suite_version_id"
     apps ||--o{ test_cases : "app_id"
     apps ||--o{ test_runs : "app_id"
     test_runs ||--o{ test_results : "test_run_id"
@@ -72,6 +79,12 @@ erDiagram
 ```
 
 主要でない列（作成・更新日時など）は図では省略している。全列は下記の論理設計を参照。
+
+## アプリ版とテスト一式
+
+`app_versions` はアプリ内で一意の版ラベルと現在のテスト一式の版 ID を保存する。`test_suite_versions` は確定済みの版と引き継ぎ元の版 ID、`test_suite_version_cases` はその版のケース一覧と内容のスナップショットを保持する。内容の変更は新しい版を追加して対象アプリ版の参照先を切り替える。
+
+`test_runs` は作成時に `app_version_id` と `test_suite_version_id` の両方を記録する。既存実行では両参照が空のまま残り、従来の `app_version` と実行結果を保持する。
 
 ## 1. 論理設計
 

@@ -355,6 +355,75 @@ class CsvRuns(unittest.TestCase):
         mixed=[rows[0],dict(rows[1],device_name='別端末')]
         self.assertEqual(import_csv(path+'/runs/import?tz=Asia/Tokyo',csv_bytes(mixed,fields),422)['summary']['errors'],2)
         self.assertEqual(len(call(path+'/runs')),2)
+class AppVersions(unittest.TestCase):
+    def test_suite_inheritance_and_frozen_runs(self):
+        app = call('/apps', 'POST', {'name': 'Versions ' + uuid.uuid4().hex[:8]}, 201)
+        path = f"/apps/{app['id']}"
+        definition = dict(case_key='LOGIN', title='ログイン', steps='v1の手順',
+                          expected_result='ホーム', test_type='both')
+        login = call(path + '/cases', 'POST', definition, 201)
+        legacy = call(path + '/runs', 'POST',
+                      {'run_type': 'manual', 'app_version': 'v1.0', 'case_ids': [login['id']]}, 201)
+        self.assertIsNone(legacy['test_suite_version_id'])
+
+        def register(label, **options):
+            return call(path + '/versions', 'POST', {'version': label, **options}, 201)
+
+        def create_run(label, **options):
+            return call(path + '/runs', 'POST',
+                        {'run_type': 'manual', 'app_version': label, **options}, 201)
+
+        def results(run):
+            return call(f"/runs/{run['id']}")['results']
+
+        v1 = register('v1.1', use_catalog=True)
+        v3 = register('v3', source_version_id=v1['id'])
+        self.assertEqual(v1['test_suite_version_id'], v3['test_suite_version_id'])
+        call(path + '/versions', 'POST', {'version': 'v2'}, 400)
+
+        before = create_run('v3', case_keys=['LOGIN'])
+        edit = {'app_version': 'v3', 'test_suite_version_id': v3['test_suite_version_id'],
+                'action': 'edit', 'case': {**definition, 'steps': 'v3の手順'}}
+        target = path + f"/version-cases/{login['id']}"
+        changed = call(target, 'POST', edit)
+        call(target, 'POST', edit, 409)
+        self.assertNotEqual(changed['test_suite_version_id'], v1['test_suite_version_id'])
+
+        extra = call(path + '/cases', 'POST', {**definition, 'case_key': 'V3-ONLY'}, 201)
+        included = call(path + f"/version-cases/{extra['id']}", 'POST', {
+            'app_version': 'v3', 'test_suite_version_id': changed['test_suite_version_id'],
+            'action': 'include',
+        })
+        v31 = register('v3.1')
+        hotfix = register('v1.1.1')
+        self.assertEqual(v31['test_suite_version_id'], included['test_suite_version_id'])
+        self.assertEqual(hotfix['test_suite_version_id'], v1['test_suite_version_id'])
+
+        # Renaming and disabling the catalog entry doesn't alter a published suite.
+        call(f"/cases/{login['id']}", 'PUT', {**definition, 'case_key': 'RENAMED', 'is_active': False})
+        old = create_run('v1.1.1', case_keys=['LOGIN'])
+        self.assertEqual([r['case_snapshot']['steps'] for r in results(old)], ['v1の手順'])
+        newer = create_run('v3.1')
+        self.assertEqual([r['case_snapshot']['steps'] for r in results(newer)], ['v3の手順', 'v1の手順'])
+        self.assertEqual([r['case_snapshot']['steps'] for r in results(before)], ['v1の手順'])
+        call(f"/runs/{old['id']}/results/by-key/LOGIN", 'PATCH', {'status': 'passed'})
+        call(f"/runs/{old['id']}", 'PATCH', {'app_version': 'v3'}, 400)
+        for invalid in [{'app_version': 'v1.0'}, {'app_version': 'v1.1.1', 'case_ids': [extra['id']]}]:
+            call(path + '/runs', 'POST', {'run_type': 'manual', **invalid}, 400)
+
+        rerun = call(path + '/runs', 'POST', {'run_type': 'manual', 'source_run_id': before['id']}, 201)
+        self.assertEqual(rerun['test_suite_version_id'], before['test_suite_version_id'])
+        self.assertEqual([(r['case_snapshot']['steps'], r['status']) for r in results(rerun)],
+                         [('v1の手順', 'not_run')])
+        imported = import_csv(path + '/runs/import', csv_bytes([{
+            'run_id': 'NEW-1', 'run_type': 'manual', 'app_version': 'v1.1.1',
+            'started_at': '2026-01-01T00:00:00Z', 'case_key': 'LOGIN', 'status': 'passed',
+        }], ['run_id', 'run_type', 'app_version', 'started_at', 'case_key', 'status']))
+        imported_run = call(f"/runs/{imported['created_runs']['NEW-1']}")
+        self.assertEqual(imported_run['test_suite_version_id'], v1['test_suite_version_id'])
+        self.assertEqual(imported_run['results'][0]['case_snapshot']['case_key'], 'LOGIN')
+
+
 class Access(unittest.TestCase):
     """Login, roles, machine tokens, attachment deletion and the activity log."""
     def member(self):
