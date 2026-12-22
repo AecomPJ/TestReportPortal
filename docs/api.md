@@ -189,7 +189,7 @@ curl -F file=@runs.csv 'http://127.0.0.1:3000/api/apps/1/runs/import?tz=Asia/Tok
 - 実行回の列（`run_type,started_at,finished_at,runner_name,executed_by,app_version,device_name,android_version,run_notes,run_summary`）は
   同じ実行回の行で同じ値にする。既存の実行回では `run_type`・`started_at` は変更不可、空の `finished_at` は現在値を維持。
   実行回の列の差分は、その実行回の最初の行に表示する。
-- 既存の実行回に含まれないケースはエラー。新しい実行回は有効なケースのみで、取り込み時点の定義をスナップショットに保存する。
+- 既存の実行回に含まれないケースはエラー。新しい実行回では、アプリ版の登録がある場合は指定した版に含まれるケースとその確定済み定義を使用する。アプリ版の登録がない場合は、取り込み時点で有効なケースとその定義を使用する。
 - `from`/`to` は `tz` における開始日（両端を含む）、`run_ids` はカンマ区切り。`case_title`・`attachment_count`・`result_updated_at` は出力専用。
 
 ## 冪等性キー（Idempotency-Key）

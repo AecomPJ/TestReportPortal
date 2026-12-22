@@ -512,15 +512,24 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
     [versions, Versions] = useState<Row[]>([]),
     [selectedVersionID, SelectVersion] = useState(0),
     [suite, Suite] = useState<{
+      appID: number;
+      versionName: string;
+      listedSuiteID: number;
       test_suite_version_id: number;
       cases: Row[];
     } | null>(null),
     [suiteError, SuiteError] = useState("");
   const version = versions.find((v) => v.id === selectedVersionID);
-  const suiteID = version?.test_suite_version_id;
+  const listedSuiteID = version?.test_suite_version_id;
   const versionName = version?.version;
-  const versionCases =
-    suite?.test_suite_version_id === suiteID ? suite?.cases : undefined;
+  const selectedSuite =
+    suite?.appID === appID &&
+    suite.versionName === versionName &&
+    suite.listedSuiteID === listedSuiteID
+      ? suite
+      : null;
+  const suiteID = selectedSuite?.test_suite_version_id;
+  const versionCases = selectedSuite?.cases;
   useEffect(() => {
     Suite(null);
     SuiteError("");
@@ -530,7 +539,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       `/apps/${appID}/version-cases?app_version=${encodeURIComponent(versionName)}`,
     )
       .then((data) => {
-        if (current) Suite(data);
+        if (current) Suite({ ...data, appID, versionName, listedSuiteID });
       })
       .catch((e: Error) => {
         if (current) SuiteError(e.message);
@@ -538,7 +547,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
     return () => {
       current = false;
     };
-  }, [appID, versionName, suiteID]);
+  }, [appID, versionName, listedSuiteID]);
   const admin = user.role === "admin";
   const [search, Search] = useState(""),
     [status, Status] = useState(""),

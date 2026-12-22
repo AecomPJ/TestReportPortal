@@ -423,6 +423,24 @@ class AppVersions(unittest.TestCase):
         self.assertEqual(imported_run['test_suite_version_id'], v1['test_suite_version_id'])
         self.assertEqual(imported_run['results'][0]['case_snapshot']['case_key'], 'LOGIN')
 
+        # An omitted order preserves the saved value, while explicit zero resets it.
+        extra_target = path + f"/version-cases/{extra['id']}"
+        suite_id = v31['test_suite_version_id']
+        for order, expected_keys in [
+            ({'sort_order': -1}, ['V3-ONLY', 'LOGIN']),
+            ({}, ['V3-ONLY', 'LOGIN']),
+            ({'sort_order': 0}, ['LOGIN', 'V3-ONLY']),
+        ]:
+            revised = call(extra_target, 'POST', {
+                'app_version': 'v3.1', 'test_suite_version_id': suite_id,
+                'action': 'edit', 'case': {**definition, **order},
+            })
+            suite_id = revised['test_suite_version_id']
+            suite = call(path + '/version-cases?app_version=v3.1')
+            snapshots = [r['case_snapshot'] for r in results(create_run('v3.1'))]
+            self.assertEqual([c['case_key'] for c in suite['cases']], expected_keys)
+            self.assertEqual([c['case_key'] for c in snapshots], expected_keys)
+
 
 class Access(unittest.TestCase):
     """Login, roles, machine tokens, attachment deletion and the activity log."""

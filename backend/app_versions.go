@@ -70,9 +70,10 @@ func previousVersion(version string, versions []appVersion) appVersion {
 	return best
 }
 
+// Serialize app-version operations while allowing foreign-key checks on the app.
 func lockApp(ctx context.Context, tx pgx.Tx, app int64) error {
 	var key int64
-	err := tx.QueryRow(ctx, "SELECT id FROM apps WHERE id=$1 FOR UPDATE", app).Scan(&key)
+	err := tx.QueryRow(ctx, "SELECT id FROM apps WHERE id=$1 FOR NO KEY UPDATE", app).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return echo.NewHTTPError(404, "アプリが見つかりません")
 	}
@@ -196,6 +197,11 @@ func findAppVersion(ctx context.Context, q queryer, app int64, version string) (
 	return row, err
 }
 
+type versionCaseInput struct {
+	caseInput
+	SortOrder *int `json:"sort_order"`
+}
+
 func (s *server) changeVersionCase(c echo.Context) error {
 	app, err := id(c, "app")
 	if err != nil {
@@ -206,10 +212,10 @@ func (s *server) changeVersionCase(c echo.Context) error {
 		return err
 	}
 	var input struct {
-		Version string     `json:"app_version"`
-		SuiteID int64      `json:"test_suite_version_id"`
-		Action  string     `json:"action"`
-		Case    *caseInput `json:"case"`
+		Version string            `json:"app_version"`
+		SuiteID int64             `json:"test_suite_version_id"`
+		Action  string            `json:"action"`
+		Case    *versionCaseInput `json:"case"`
 	}
 	if err = decode(c, &input); err != nil {
 		return err
@@ -234,7 +240,7 @@ func (s *server) changeVersionCase(c echo.Context) error {
 		return err
 	}
 	if input.SuiteID != version.SuiteID {
-		return echo.NewHTTPError(409, "テスト一式が更新されました。再読み込みしてください")
+		return echo.NewHTTPError(409, "テスト一式が更新されました。ダイアログを閉じて開き直してください")
 	}
 	snapshot, err := object(ctx, tx, `SELECT case_snapshot FROM test_suite_version_cases
 		WHERE test_suite_version_id=$1 AND test_case_id=$2`, version.SuiteID, key)
@@ -272,13 +278,16 @@ func (s *server) changeVersionCase(c echo.Context) error {
 		if err = decoder.Decode(&old); err != nil {
 			return err
 		}
-		v := *input.Case
+		v := input.Case.caseInput
 		v.CaseKey, _ = old["case_key"].(string)
 		if err = validateCase(v); err != nil {
 			return err
 		}
 		old["title"], old["category"], old["precondition"] = v.Title, v.Category, v.Precondition
 		old["steps"], old["expected_result"], old["test_type"] = v.Steps, v.Expected, v.TestType
+		if input.Case.SortOrder != nil {
+			old["sort_order"] = *input.Case.SortOrder
+		}
 		snapshot, err = json.Marshal(old)
 		if err != nil {
 			return err
