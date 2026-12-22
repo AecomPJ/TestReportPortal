@@ -270,7 +270,89 @@ const assert = require("node:assert/strict");
   ]);
   if (!/_実行履歴_\d{8}_\d{6}\.csv$/.test(download.suggestedFilename()))
     throw Error("Unexpected file name " + download.suggestedFilename());
+  // Versions: the test list shows one version at a time, and changes stay in that version.
   await page.getByRole("button", { name: /テスト一覧/ }).click();
+  const versionSelect = page.locator(".version-bar select");
+  const caseRow = (key) => page.locator("#case-list tbody tr").filter({ hasText: key });
+  const listHeading = (name) =>
+    page.getByRole("heading", { level: 2, name, exact: true }).waitFor();
+  const registerVersion = async (name) => {
+    await page.getByRole("button", { name: "＋ アプリバージョンを登録" }).click();
+    dialog = page.getByRole("dialog");
+    await dialog.getByLabel(/アプリバージョン/).fill(name);
+    await dialog.getByRole("button", { name: "保存する" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await listHeading(`${name} のテスト一覧`);
+    await caseRow("UI-001").waitFor();
+  };
+  await registerVersion("v1.0");
+  await page.getByRole("button", { name: "＋ テスト項目を追加" }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByLabel("識別子").fill("UI-002");
+  await dialog.getByLabel("テスト項目名").fill("設定画面が表示される");
+  await dialog.getByLabel("手順").fill("設定を開く");
+  await dialog.getByLabel("期待結果").fill("設定画面を表示する");
+  await dialog.getByRole("button", { name: "保存する" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await caseRow("UI-002").waitFor();
+  await registerVersion("v1.1");
+  await caseRow("UI-002").getByRole("button", { name: "除外" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "除外する" }).click();
+  await caseRow("UI-002").waitFor({ state: "detached" });
+  await caseRow("UI-001").getByRole("button", { name: "編集" }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByLabel("テスト項目名").fill("v1.1のログイン画面");
+  await dialog.getByRole("button", { name: "保存する" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await caseRow("v1.1のログイン画面").waitFor();
+  await page.getByRole("button", { name: "＋ テスト実行を作成" }).click();
+  dialog = page.getByRole("dialog");
+  assert.equal(await dialog.getByLabel("アプリのバージョン").inputValue(), "v1.1");
+  await dialog.getByLabel("Androidバージョン").fill("OS15");
+  await dialog.getByRole("button", { name: "保存する" }).click();
+  assert.equal(
+    await dialog.getByLabel("Androidバージョン").evaluate((e) => e.checkValidity()),
+    false,
+  );
+  await dialog.getByLabel("Androidバージョン").fill("15");
+  await dialog.getByRole("button", { name: "保存する" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "結果を記録・編集" }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByLabel("結果", { exact: true }).selectOption("passed");
+  await dialog.getByRole("button", { name: "保存する" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /テスト一覧/ }).click();
+  await listHeading("v1.1 のテスト一覧");
+  await caseRow("UI-001").locator(".badge.passed").waitFor();
+  await versionSelect.selectOption({ label: "v1.0" });
+  await listHeading("v1.0 のテスト一覧");
+  await caseRow("UI-002").waitFor();
+  await caseRow("ログイン画面が表示される").waitFor();
+  assert.equal(await page.locator("#case-list .badge").count(), 0);
+  assert.deepEqual(await versionSelect.locator("option").allInnerTexts(), ["v1.1", "v1.0"]);
+  await versionSelect.selectOption({ label: "v1.1" });
+  await caseRow("UI-001").locator(".badge.passed").waitFor();
+  // CSV follows the selected version.
+  [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "エクスポート" }).click(),
+  ]);
+  const versionCSV = path.join(output, "cases-version.csv");
+  await download.saveAs(versionCSV);
+  const versionText = fs.readFileSync(versionCSV, "utf8");
+  assert.ok(versionText.includes("v1.1のログイン画面") && !versionText.includes("UI-002"));
+  fs.writeFileSync(versionCSV, versionText.replace("v1.1のログイン画面", "v1.1のログイン画面（CSV）"));
+  await page.getByRole("button", { name: "インポート" }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByRole("heading", { name: "v1.1 のテスト項目のインポート" }).waitFor();
+  await dialog.getByLabel("CSVファイル").setInputFiles(versionCSV);
+  await dialog.getByRole("button", { name: "事前確認" }).click();
+  await dialog.getByText(/更新 1\s*件/).waitFor();
+  await dialog.getByRole("button", { name: "反映する" }).click();
+  await dialog.getByText("反映しました").waitFor();
+  await dialog.getByRole("button", { name: "閉じる" }).click();
+  await caseRow("v1.1のログイン画面（CSV）").waitFor();
   await page.screenshot({
     path: require("path").join(output, "desktop.png"),
     fullPage: true,
@@ -286,7 +368,7 @@ const assert = require("node:assert/strict");
     throw Error("Mobile page overflow");
   if (errors.length) throw Error(errors.join("\n"));
   console.log(
-    "PASS: login, member restrictions, attachment deletion request/reject/approve, documentation with/without an app, unique management headings/actions, UI app/case/run registration, result edit, history, recent comparison, CSV export/import, mobile layout; no browser errors",
+    "PASS: login, member restrictions, attachment deletion request/reject/approve, documentation with/without an app, unique management headings/actions, UI app/case/run registration, result edit, history, recent comparison, CSV export/import, per-version test list, mobile layout; no browser errors",
   );
   await browser.close();
 })().catch((e) => {

@@ -74,8 +74,8 @@ go build -o ../.local/bin/ledger-mcp .
 | ツール | 内容 |
 |---|---|
 | `list_apps()` | アプリ一覧 |
-| `list_cases(app, include_inactive?, app_version?)` | ケース一覧と直近2回の結果。アプリバージョンを指定するとその版の確定済みケース |
-| `upsert_case(app, case_key, title, steps, expected_result, test_type?, category?, precondition?, sort_order?, is_active?, reason?)` | テスト定義からケースを同期（なければ作成、変更なしなら何もしない） |
+| `list_cases(app, include_inactive?, app_version?)` | ケース一覧と直近2回の結果。アプリバージョンを指定するとその版の確定済みケースと、その版での直近2回の結果 |
+| `upsert_case(app, case_key, title, steps, expected_result, test_type?, category?, precondition?, sort_order?, is_active?, reason?)` | テスト定義からケースを同期（なければ作成、変更なしなら何もしない）。登録済みのアプリバージョンには反映されないため、画面の「登録済みの項目から追加」かCSVで版に反映する |
 | `start_run(app, case_keys, device_name?, android_version?, app_version?, runner_name?, run_type?, notes?, started_at?, idempotency_key?)` | 実行回を作成して `run_id` を返す。端末情報は呼び出し側で取得。版管理を開始したアプリでは登録済みのアプリバージョンを指定 |
 | `record_result(run_id, case_key, status, actual_result?, comment?, attachments?, reason?)` | 結果を記録し、ローカルファイル（`[{path, caption?}]`）を添付 |
 | `finish_run(run_id, finished_at?, summary?)` | 終了日時を記録し、件数を集計（`summary` 省略時は自動生成） |

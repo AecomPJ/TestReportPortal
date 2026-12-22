@@ -225,6 +225,27 @@ header {
   background: #1c573f;
   color: white;
 }
+.version-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  margin-top: 26px;
+}
+.version-bar label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+.version-bar select {
+  min-width: 180px;
+  font-size: 15px;
+}
+.version-bar p {
+  margin: 0;
+}
 .stats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

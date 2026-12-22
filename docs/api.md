@@ -23,8 +23,8 @@ JSON入力は未知の項目と複数JSONを拒否します。
 | PUT / PATCH | /runs/:run/results/by-key/:case_key | 実行回内の結果をケースキーで更新（PATCHは部分更新） |
 | POST | /runs/:run/results/by-key/:case_key/attachments | 実行回内の結果にケースキーで添付 |
 | GET | /attachments/:id | 添付本体（画像はinline、それ以外はダウンロード） |
-| GET | /apps/:app/cases/export | テスト項目のCSVエクスポート |
-| POST | /apps/:app/cases/import | テスト項目のCSVインポート（multipart） |
+| GET | /apps/:app/cases/export | テスト項目のCSVエクスポート（`app_version` を指定するとその版が対象） |
+| POST | /apps/:app/cases/import | テスト項目のCSVインポート（multipart。`app_version` を指定するとその版だけを変更） |
 | GET | /apps/:app/runs/export | 実行履歴のCSVエクスポート（1行1結果） |
 | POST | /apps/:app/runs/import | 実行履歴のCSVインポート（multipart） |
 
@@ -54,7 +54,7 @@ curl -F file=@screenshot.png http://127.0.0.1:3000/api/results/1/attachments
 | --- | --- |
 | `GET /api/apps/:app/versions` | 登録済みのアプリバージョンと紐づくテスト一式の版 ID を取得 |
 | `POST /api/apps/:app/versions` | `version` を登録。初回は `use_catalog: true`。以降は同じメジャー版内で数値上直前の版を引き継ぐか、`source_version_id` で明示指定 |
-| `GET /api/apps/:app/version-cases?app_version=v3.1` | 版 ID とテスト項目を取得 |
+| `GET /api/apps/:app/version-cases?app_version=v3.1` | 版 ID とテスト項目を取得。各項目の `recent_results` は、そのアプリバージョンでの直近2回の結果（登録前の実行は `app_version` の文字列が一致するものを含む） |
 | `POST /api/apps/:app/version-cases/:case` | `app_version`、現在の `test_suite_version_id`、`action` を指定。 `include` で一覧から追加、`exclude` で除外、`edit` で `case` に変更後の定義を指定 |
 
 版付き実行の `app_version` は作成後に変更できません。
@@ -182,6 +182,7 @@ curl -F file=@runs.csv 'http://127.0.0.1:3000/api/apps/1/runs/import?tz=Asia/Tok
 
 テスト項目:
 
+- `app_version` を指定すると、その版のテスト一式だけを変更する。アプリに未登録のケースは新規登録したうえで版に追加する。版の項目は `is_active=false` にできない（行のエラーになる）。
 - `case_key` で照合し、なければ作成。必須列は `case_key,title,steps,expected_result,test_type`。
   任意列（`category,precondition,sort_order,is_active`）がない場合は既存値（新規は既定値）を使う。`updated_at` は出力専用。
 

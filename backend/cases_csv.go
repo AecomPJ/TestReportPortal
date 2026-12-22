@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -44,7 +46,59 @@ func appName(c echo.Context, q queryer, app int64) (string, error) {
 	return name, err
 }
 
-// exportCases: GET /api/apps/:app/cases/export?include_inactive=true&tz=Asia/Tokyo
+// csvAppVersion returns the version named by ?app_version=, or a zero value when it is omitted.
+func csvAppVersion(c echo.Context, q queryer, app int64) (appVersion, error) {
+	name := c.QueryParam("app_version")
+	if name == "" {
+		return appVersion{}, nil
+	}
+	version, err := findAppVersion(c.Request().Context(), q, app, name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return version, echo.NewHTTPError(404, "アプリバージョンが登録されていません")
+	}
+	return version, err
+}
+
+// versionCaseWrite is a CSV row to publish in a version. An ID of 0 means the case is new to the app.
+type versionCaseWrite struct {
+	id int64
+	in caseInput
+}
+
+// writeVersionCases publishes all rows as one new suite. Only cases new to the app touch test_cases.
+func writeVersionCases(ctx context.Context, tx pgx.Tx, app int64, version appVersion, writes []versionCaseWrite) (int64, error) {
+	changes := map[int64]json.RawMessage{}
+	for _, w := range writes {
+		if w.id == 0 {
+			_, created, err := saveCase(ctx, tx, app, w.in.CaseKey, w.in, true)
+			if err != nil {
+				return 0, err
+			}
+			var row struct {
+				ID int64 `json:"id"`
+			}
+			if err = json.Unmarshal(created, &row); err != nil {
+				return 0, err
+			}
+			changes[row.ID] = created
+			continue
+		}
+		snapshot, err := object(ctx, tx, `SELECT coalesce((SELECT case_snapshot FROM test_suite_version_cases
+				WHERE test_suite_version_id=$1 AND test_case_id=t.id),to_jsonb(t))
+			|| jsonb_build_object('case_key',$3::text,'category',$4::text,'title',$5::text,'precondition',$6::text,
+				'steps',$7::text,'expected_result',$8::text,'test_type',$9::text,'sort_order',$10::int,'is_active',true)
+			FROM test_cases t WHERE id=$2`, version.SuiteID, w.id, w.in.CaseKey, w.in.Category, w.in.Title, w.in.Precondition,
+			w.in.Steps, w.in.Expected, w.in.TestType, w.in.SortOrder)
+		if err != nil {
+			return 0, err
+		}
+		changes[w.id] = snapshot
+	}
+	return publishSuite(ctx, tx, app, version, changes)
+}
+
+// exportCases: GET /api/apps/:app/cases/export?include_inactive=true&tz=Asia/Tokyo&app_version=v1.0
+// With app_version, the cases of that version are exported.
 func (s *server) exportCases(c echo.Context) error {
 	app, err := id(c, "app")
 	if err != nil {
@@ -58,9 +112,18 @@ func (s *server) exportCases(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	version, err := csvAppVersion(c, s.db, app)
+	if err != nil {
+		return err
+	}
 	inactive := c.QueryParam("include_inactive") != "false"
+	source, args := "SELECT * FROM test_cases WHERE app_id=$1 AND (is_active OR $2)", []any{app, inactive}
+	if version.ID != 0 {
+		source = versionCaseRows
+		args = []any{version.SuiteID}
+	}
 	rows, err := s.db.Query(c.Request().Context(), `SELECT case_key,category,title,precondition,steps,expected_result,test_type,sort_order,is_active,updated_at
-		FROM test_cases WHERE app_id=$1 AND (is_active OR $2) ORDER BY sort_order,id`, app, inactive)
+		FROM (`+source+`) t ORDER BY sort_order,id`, args...)
 	if err != nil {
 		return err
 	}
@@ -79,11 +142,19 @@ func (s *server) exportCases(c echo.Context) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	if version.ID != 0 {
+		name += "_" + version.Version
+	}
 	file, fallback := exportFileName(name, app, "テスト項目", "test-cases", time.Now().In(loc))
 	return sendCSV(c, file, fallback, writeCSV(caseCSVColumns, out))
 }
 
-// importCases: POST /api/apps/:app/cases/import?dry_run=true (multipart: file, changed_by)
+// versionCaseRows reads a suite's snapshots with the columns of test_cases.
+const versionCaseRows = `SELECT (jsonb_populate_record(NULL::test_cases,case_snapshot)).*
+	FROM test_suite_version_cases WHERE test_suite_version_id=$1`
+
+// importCases: POST /api/apps/:app/cases/import?dry_run=true&app_version=v1.0 (multipart: file, changed_by)
+// With app_version, only that version's suite changes; cases new to the app are also registered.
 // Cases are matched by case_key; cases missing from the file are left untouched. All rows are applied
 // in one transaction and nothing is written when any row has an error.
 func (s *server) importCases(c echo.Context) error {
@@ -107,24 +178,40 @@ func (s *server) importCases(c echo.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = appName(c, tx, app); err != nil {
+	if err = lockApp(ctx, tx, app); err != nil {
+		return err
+	}
+	version, err := csvAppVersion(c, tx, app)
+	if err != nil {
 		return err
 	}
 	// Lock the app's cases so the report and the writes see the same state.
+	catalog, err := caseRefs(ctx, tx, "SELECT case_key,id,is_active FROM test_cases WHERE app_id=$1 FOR UPDATE", app)
+	if err != nil {
+		return err
+	}
 	existing := map[string]caseRecord{}
-	rows, err := tx.Query(ctx, `SELECT case_key,category,title,precondition,steps,expected_result,test_type,sort_order,is_active
-		FROM test_cases WHERE app_id=$1 FOR UPDATE`, app)
+	caseIDs := map[string]int64{}
+	included := map[int64]string{}
+	source, sourceID := "SELECT * FROM test_cases WHERE app_id=$1", app
+	if version.ID != 0 {
+		source, sourceID = versionCaseRows, version.SuiteID
+	}
+	rows, err := tx.Query(ctx, `SELECT id,case_key,category,title,precondition,steps,expected_result,test_type,sort_order,is_active
+		FROM (`+source+`) t`, sourceID)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
+		var caseID int64
 		var key string
 		var r caseRecord
-		if err = rows.Scan(&key, &r.Category, &r.Title, &r.Precondition, &r.Steps, &r.Expected, &r.TestType, &r.SortOrder, &r.Active); err != nil {
+		if err = rows.Scan(&caseID, &key, &r.Category, &r.Title, &r.Precondition, &r.Steps, &r.Expected, &r.TestType, &r.SortOrder, &r.Active); err != nil {
 			rows.Close()
 			return err
 		}
 		existing[key] = r
+		caseIDs[key], included[caseID] = caseID, key
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
@@ -138,6 +225,7 @@ func (s *server) importCases(c echo.Context) error {
 		createOnly bool
 	}
 	writes := []pending{}
+	versionWrites := []versionCaseWrite{}
 	seen := map[string]int{}
 	for _, row := range table.Rows {
 		key, _ := row.Get("case_key")
@@ -177,6 +265,21 @@ func (s *server) importCases(c echo.Context) error {
 				continue
 			}
 		}
+		caseID := caseIDs[key]
+		if version.ID != 0 {
+			if !next.Active {
+				fail("アプリバージョンのテスト項目は無効にできません。対象から外すには画面で「除外」してください")
+				continue
+			}
+			if !found {
+				// Registered for the app but not in this version: keep its identity.
+				caseID = catalog[key].id
+				if other, used := included[caseID]; used {
+					fail("このテスト項目は識別子 " + strconv.Quote(other) + " で既に含まれています")
+					continue
+				}
+			}
+		}
 		active := next.Active
 		in := caseInput{CaseKey: key, Category: next.Category, Title: next.Title, Precondition: next.Precondition, Steps: next.Steps,
 			Expected: next.Expected, TestType: next.TestType, SortOrder: next.SortOrder, Active: &active, ChangedBy: by, Reason: importReason(file)}
@@ -202,7 +305,11 @@ func (s *server) importCases(c echo.Context) error {
 			res.Action = "created"
 		}
 		if res.Action != "unchanged" {
-			writes = append(writes, pending{key, in, !found})
+			if version.ID != 0 {
+				versionWrites = append(versionWrites, versionCaseWrite{caseID, in})
+			} else {
+				writes = append(writes, pending{key, in, !found})
+			}
 		}
 		report.add(res)
 	}
@@ -219,6 +326,13 @@ func (s *server) importCases(c echo.Context) error {
 		if _, _, err = saveCase(ctx, tx, app, w.key, w.in, w.createOnly); err != nil {
 			return err
 		}
+	}
+	if len(versionWrites) > 0 {
+		suiteID, err := writeVersionCases(ctx, tx, app, version, versionWrites)
+		if err != nil {
+			return err
+		}
+		note(c, "app_version", version.Version, "test_suite_version_id", suiteID)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return err

@@ -141,7 +141,7 @@ func (s *server) registerAppVersion(c echo.Context) error {
 	suiteID := source.SuiteID
 	if input.UseCatalog {
 		if len(versions) != 0 {
-			return echo.NewHTTPError(409, "テスト一覧を初期値にできるのは最初のアプリバージョンだけです")
+			return echo.NewHTTPError(409, "登録済みのテスト項目を初期値にできるのは最初のアプリバージョンだけです")
 		}
 		err = tx.QueryRow(ctx, "INSERT INTO test_suite_versions(app_id) VALUES($1) RETURNING id", app).Scan(&suiteID)
 		if err != nil {
@@ -181,9 +181,18 @@ func (s *server) listVersionCases(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	// Recent results are limited to this app version. Runs recorded before the version was
+	// registered have no app_version_id, so they are matched by the version text.
 	result, err := object(ctx, s.db, `SELECT jsonb_build_object('test_suite_version_id',$1::bigint,'cases',
-		coalesce(jsonb_agg(case_snapshot ORDER BY (case_snapshot->>'sort_order')::int,test_case_id),'[]'::jsonb))
-		FROM test_suite_version_cases WHERE test_suite_version_id=$1`, version.SuiteID)
+		coalesce(jsonb_agg(item.case_snapshot || jsonb_build_object('recent_results',recent.results)
+			ORDER BY (item.case_snapshot->>'sort_order')::int,item.test_case_id),'[]'::jsonb))
+		FROM test_suite_version_cases item CROSS JOIN LATERAL (
+			SELECT coalesce(jsonb_agg(h ORDER BY h.started_at DESC,h.test_run_id DESC),'[]'::jsonb) AS results FROM (
+				SELECT r.id,r.status,r.test_run_id,u.started_at,u.run_type FROM test_results r JOIN test_runs u ON u.id=r.test_run_id
+				WHERE r.test_case_id=item.test_case_id
+					AND (u.app_version_id=$2 OR (u.app_version_id IS NULL AND btrim(u.app_version)=$3))
+				ORDER BY u.started_at DESC,u.id DESC LIMIT 2) h) recent
+		WHERE item.test_suite_version_id=$1`, version.SuiteID, version.ID, version.Version)
 	if err != nil {
 		return err
 	}
@@ -295,25 +304,7 @@ func (s *server) changeVersionCase(c echo.Context) error {
 	case "exclude":
 		snapshot = nil
 	}
-	var suiteID int64
-	err = tx.QueryRow(ctx, "INSERT INTO test_suite_versions(app_id,parent_id) VALUES($1,$2) RETURNING id", app, version.SuiteID).Scan(&suiteID)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO test_suite_version_cases(app_id,test_suite_version_id,test_case_id,case_snapshot)
-		SELECT app_id,$2,test_case_id,case_snapshot FROM test_suite_version_cases
-		WHERE test_suite_version_id=$1 AND test_case_id<>$3`, version.SuiteID, suiteID, key)
-	if err != nil {
-		return err
-	}
-	if snapshot != nil {
-		_, err = tx.Exec(ctx, `INSERT INTO test_suite_version_cases(app_id,test_suite_version_id,test_case_id,case_snapshot)
-			VALUES($1,$2,$3,$4)`, app, suiteID, key, snapshot)
-		if err != nil {
-			return err
-		}
-	}
-	_, err = tx.Exec(ctx, "UPDATE app_versions SET test_suite_version_id=$1 WHERE id=$2", suiteID, version.ID)
+	suiteID, err := publishSuite(ctx, tx, app, version, map[int64]json.RawMessage{key: snapshot})
 	if err != nil {
 		return err
 	}
@@ -323,6 +314,39 @@ func (s *server) changeVersionCase(c echo.Context) error {
 	note(c, "app_version", version.Version, "test_suite_version_id", suiteID, "case_id", key, "action", input.Action)
 	version.SuiteID = suiteID
 	return c.JSON(200, version)
+}
+
+// publishSuite copies the version's suite with the given cases replaced, added, or (when the
+// snapshot is nil) removed, and points the version at the copy. Suites are never edited in place
+// because runs and other versions may refer to them.
+func publishSuite(ctx context.Context, tx pgx.Tx, app int64, version appVersion, changes map[int64]json.RawMessage) (int64, error) {
+	var suiteID int64
+	err := tx.QueryRow(ctx, "INSERT INTO test_suite_versions(app_id,parent_id) VALUES($1,$2) RETURNING id", app, version.SuiteID).Scan(&suiteID)
+	if err != nil {
+		return 0, err
+	}
+	changed := make([]int64, 0, len(changes))
+	for id := range changes {
+		changed = append(changed, id)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO test_suite_version_cases(app_id,test_suite_version_id,test_case_id,case_snapshot)
+		SELECT app_id,$2,test_case_id,case_snapshot FROM test_suite_version_cases
+		WHERE test_suite_version_id=$1 AND test_case_id<>ALL($3::bigint[])`, version.SuiteID, suiteID, changed)
+	if err != nil {
+		return 0, err
+	}
+	for id, snapshot := range changes {
+		if snapshot == nil {
+			continue
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO test_suite_version_cases(app_id,test_suite_version_id,test_case_id,case_snapshot)
+			VALUES($1,$2,$3,$4)`, app, suiteID, id, snapshot)
+		if err != nil {
+			return 0, err
+		}
+	}
+	_, err = tx.Exec(ctx, "UPDATE app_versions SET test_suite_version_id=$1 WHERE id=$2", suiteID, version.ID)
+	return suiteID, err
 }
 
 type runCase struct {
