@@ -280,7 +280,7 @@ type startRunIn struct {
 	RunnerName     string   `json:"runner_name,omitempty" jsonschema:"実行ツール名（例: Claude Code + adb, Maestro）"`
 	AppVersion     string   `json:"app_version,omitempty" jsonschema:"テスト対象アプリのバージョン"`
 	DeviceName     string   `json:"device_name,omitempty" jsonschema:"端末名（例: Pixel 8）。adb shell getprop ro.product.model などで取得"`
-	AndroidVersion string   `json:"android_version,omitempty" jsonschema:"Androidバージョン（例: 15）"`
+	AndroidVersion string   `json:"android_version,omitempty" jsonschema:"Androidバージョン。半角数字のみ（例: 15、8.1）"`
 	Notes          string   `json:"notes,omitempty" jsonschema:"メモ"`
 	StartedAt      string   `json:"started_at,omitempty" jsonschema:"開始日時（RFC3339）。省略時は現在時刻"`
 	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"同じ実行回の作成を再試行する場合に前回と同じ値を指定すると重複作成されない（任意）"`

@@ -121,6 +121,8 @@ curl http://127.0.0.1:3000/api/apps/1/cases/by-key/LOGIN-001
 
 - 更新可能: `finished_at`、`runner_name`、`executed_by`、`app_version`、`device_name`、`android_version`、`notes`、`summary`
 - アプリ・実行方法・開始日時・対象ケースは変更できない。
+- `android_version` は空か半角数字（`15`、`8.1` など）に限定（違反は400）。実行回の作成とCSVインポートも同じ。
+  この制限より前に登録された値は、変更しなければそのまま送れる。
 - `finished_at` は開始日時以降に限定（違反は400）。存在しない実行回は404。
 - 項目を1つも指定しない場合は400。実行回の更新履歴は現時点では記録しない。
 

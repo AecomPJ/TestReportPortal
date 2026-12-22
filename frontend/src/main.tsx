@@ -12,6 +12,10 @@ type Field = {
   type?: string;
   required?: boolean;
   options?: [string, string][];
+  pattern?: string;
+  // Shown by the browser when the value does not match pattern.
+  hint?: string;
+  inputMode?: "decimal";
 };
 const statuses: Record<string, string> = {
   not_run: "未実施",
@@ -895,7 +899,12 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
         field("runner_name", "実行ツール（Maestro など）"),
         ...(!source ? [versionField] : []),
         field("device_name", "端末名"),
-        field("android_version", "Androidバージョン"),
+        {
+          ...field("android_version", "Androidバージョン"),
+          pattern: "[0-9]+([.][0-9]+)*",
+          hint: "半角数字で入力してください（例：15、8.1）",
+          inputMode: "decimal",
+        },
         field("executed_by", "実行者", user.display_name),
         field(
           "started_at",
@@ -1801,6 +1810,10 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                       defaultValue={f.value}
                       type={f.type || "text"}
                       required={f.required}
+                      pattern={f.pattern}
+                      title={f.hint}
+                      placeholder={f.hint}
+                      inputMode={f.inputMode}
                     />
                   )}
                 </label>
