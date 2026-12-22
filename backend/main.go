@@ -304,6 +304,9 @@ func (s *server) createRun(c echo.Context) error {
 	if v.RunType != "manual" && v.RunType != "automated" {
 		return echo.NewHTTPError(400, "不正な実行方法です")
 	}
+	if !validAndroidVersion(v.Android) {
+		return echo.NewHTTPError(400, androidVersionError)
+	}
 	if v.Started.IsZero() {
 		v.Started = time.Now().UTC()
 	}

@@ -2,11 +2,20 @@ package main
 
 import (
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v4"
 )
+
+const androidVersionError = "android_version は半角数字で指定してください（例：15、8.1）"
+
+// The run form in frontend/src/main.tsx uses the same pattern.
+var androidVersionPattern = regexp.MustCompile(`^[0-9]+([.][0-9]+)*$`)
+
+// validAndroidVersion accepts an empty value because the field is optional.
+func validAndroidVersion(v string) bool { return v == "" || androidVersionPattern.MatchString(v) }
 
 // updateRun: PATCH /api/runs/:id
 // Only fields present in the body are changed. Typical use is recording finished_at once an
@@ -39,9 +48,9 @@ func (s *server) updateRun(c echo.Context) error {
 	}
 	defer tx.Rollback(ctx)
 	var started time.Time
-	var version string
+	var version, android string
 	var versioned bool
-	err = tx.QueryRow(ctx, "SELECT started_at,app_version,app_version_id IS NOT NULL FROM test_runs WHERE id=$1 FOR UPDATE", key).Scan(&started, &version, &versioned)
+	err = tx.QueryRow(ctx, "SELECT started_at,app_version,android_version,app_version_id IS NOT NULL FROM test_runs WHERE id=$1 FOR UPDATE", key).Scan(&started, &version, &android, &versioned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return echo.NewHTTPError(404, "実行回が見つかりません")
 	}
@@ -53,6 +62,10 @@ func (s *server) updateRun(c echo.Context) error {
 	}
 	if versioned && v.Version != nil && *v.Version != version {
 		return echo.NewHTTPError(400, "版を指定して作成した実行のアプリバージョンは変更できません")
+	}
+	// Runs saved before this check may hold other text; sending it back unchanged is allowed.
+	if v.Android != nil && *v.Android != android && !validAndroidVersion(*v.Android) {
+		return echo.NewHTTPError(400, androidVersionError)
 	}
 	// NULL parameters keep the current value.
 	b, err := object(ctx, tx, `UPDATE test_runs SET

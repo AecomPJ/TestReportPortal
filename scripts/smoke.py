@@ -441,6 +441,52 @@ class AppVersions(unittest.TestCase):
             self.assertEqual([c['case_key'] for c in suite['cases']], expected_keys)
             self.assertEqual([c['case_key'] for c in snapshots], expected_keys)
 
+        # Each version lists only its own results. Runs recorded before the version was
+        # registered are matched by the version text.
+        def recent(label):
+            suite = call(path + '/version-cases?app_version=' + label)
+            case = next(c for c in suite['cases'] if c['case_key'] == 'LOGIN')
+            return [(r['test_run_id'], r['status']) for r in case['recent_results']]
+        self.assertEqual(recent('v1.1.1'), [(old['id'], 'passed'), (imported_run['id'], 'passed')])
+        self.assertEqual({status for _, status in recent('v3.1')}, {'not_run'})
+        self.assertEqual(len(recent('v3.1')), 2)
+        self.assertEqual(recent('v1.1'), [])
+        register('v1.0', source_version_id=v1['id'])
+        self.assertEqual(recent('v1.0'), [(legacy['id'], 'not_run')])
+
+        # Case CSV with app_version changes only that version.
+        def version_cases(label):
+            return {c['case_key']: c for c in call(path + '/version-cases?app_version=' + label)['cases']}
+        import_path = path + '/cases/import?app_version=v1.0'
+        columns = ['case_key', 'title', 'steps', 'expected_result', 'test_type']
+        row = {**definition, 'title': 'CSVで変更'}
+        added = {**definition, 'case_key': 'CSV-NEW'}
+        existing = {**definition, 'case_key': 'V3-ONLY', 'title': 'CSVで追加'}
+        content = csv_bytes([row, added, existing], columns)
+        others = version_cases('v1.1'), version_cases('v3.1')
+        catalog = {c['case_key']: c['title'] for c in call(path + '/cases')}
+        preview = import_csv(import_path + '&dry_run=true', content)
+        self.assertEqual((preview['summary']['created'], preview['summary']['updated']), (2, 1))
+        self.assertEqual(set(version_cases('v1.0')), {'LOGIN'})
+        self.assertTrue(import_csv(import_path, content)['applied'])
+        imported_cases = version_cases('v1.0')
+        self.assertEqual({k: c['title'] for k, c in imported_cases.items()},
+                         {'LOGIN': 'CSVで変更', 'CSV-NEW': 'ログイン', 'V3-ONLY': 'CSVで追加'})
+        self.assertEqual(imported_cases['LOGIN']['id'], login['id'])
+        self.assertEqual(imported_cases['V3-ONLY']['id'], extra['id'])
+        self.assertEqual((version_cases('v1.1'), version_cases('v3.1')), others)
+        self.assertEqual({c['case_key']: c['title'] for c in call(path + '/cases')}, {**catalog, 'CSV-NEW': 'ログイン'})
+        self.assertEqual(import_csv(import_path, content)['summary']['unchanged'], 3)
+        # The catalog entry renamed above is the same case as LOGIN, so it cannot be added twice.
+        for bad in [{**definition, 'case_key': 'RENAMED'}, {**row, 'is_active': 'false'}]:
+            self.assertEqual(import_csv(import_path, csv_bytes([bad], columns + ['is_active']), 422)['summary']['errors'], 1)
+        import_csv(path + '/cases/import?app_version=none', content, 404)
+        raw, headers = fetch_csv(path + '/cases/export?app_version=v1.0')
+        self.assertIn('_v1.0_テスト項目_', disposition_name(headers))
+        self.assertEqual({r['case_key']: r['title'] for r in csv_rows(raw)},
+                         {k: c['title'] for k, c in imported_cases.items()})
+        self.assertEqual(import_csv(import_path, raw)['summary']['unchanged'], 3)
+
 
 class Access(unittest.TestCase):
     """Login, roles, machine tokens, attachment deletion and the activity log."""

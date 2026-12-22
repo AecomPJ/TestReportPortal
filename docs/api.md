@@ -23,8 +23,8 @@ JSON入力は未知の項目と複数JSONを拒否します。
 | PUT / PATCH | /runs/:run/results/by-key/:case_key | 実行回内の結果をケースキーで更新（PATCHは部分更新） |
 | POST | /runs/:run/results/by-key/:case_key/attachments | 実行回内の結果にケースキーで添付 |
 | GET | /attachments/:id | 添付本体（画像はinline、それ以外はダウンロード） |
-| GET | /apps/:app/cases/export | テスト項目のCSVエクスポート |
-| POST | /apps/:app/cases/import | テスト項目のCSVインポート（multipart） |
+| GET | /apps/:app/cases/export | テスト項目のCSVエクスポート（`app_version` を指定するとその版が対象） |
+| POST | /apps/:app/cases/import | テスト項目のCSVインポート（multipart。`app_version` を指定するとその版だけを変更） |
 | GET | /apps/:app/runs/export | 実行履歴のCSVエクスポート（1行1結果） |
 | POST | /apps/:app/runs/import | 実行履歴のCSVインポート（multipart） |
 
@@ -43,18 +43,18 @@ curl -F file=@screenshot.png http://127.0.0.1:3000/api/results/1/attachments
 - `run_type`: `manual` / `automated`
 - `status`: `not_run` / `passed` / `failed` / `blocked`
 - ケースの `is_active=false` で無効化。既存結果には影響しない。
-- アプリ版を登録済みのアプリでは、実行作成に登録済みの `app_version` が必要です。`case_ids` と `case_keys` はどちらか一方を指定でき、省略するとその版の全件を使います。
+- アプリバージョンを登録済みのアプリでは、実行作成に登録済みの `app_version` が必要です。`case_ids` と `case_keys` はどちらか一方を指定でき、省略するとその版の全件を使います。
 - 版管理を開始していないアプリでは、従来どおり有効な項目を1件以上指定します。別アプリの項目や重複指定は拒否します。
 - 版付き実行を再現するには、`app_version` とケース指定の代わりに `source_run_id` を渡します。元の実行のテスト一式とそのケース選択を使用します。
 - CSVで新規実行を作成する場合も、版管理を開始したアプリでは登録済みの `app_version` とその版の `case_key` を指定します。
 
-### アプリ版の管理
+### アプリバージョンの管理
 
 | API | 操作 |
 | --- | --- |
-| `GET /api/apps/:app/versions` | 登録済みのアプリ版と紐づくテスト一式の版 ID を取得 |
+| `GET /api/apps/:app/versions` | 登録済みのアプリバージョンと紐づくテスト一式の版 ID を取得 |
 | `POST /api/apps/:app/versions` | `version` を登録。初回は `use_catalog: true`。以降は同じメジャー版内で数値上直前の版を引き継ぐか、`source_version_id` で明示指定 |
-| `GET /api/apps/:app/version-cases?app_version=v3.1` | 版 ID とテスト項目を取得 |
+| `GET /api/apps/:app/version-cases?app_version=v3.1` | 版 ID とテスト項目を取得。各項目の `recent_results` は、そのアプリバージョンでの直近2回の結果（登録前の実行は `app_version` の文字列が一致するものを含む） |
 | `POST /api/apps/:app/version-cases/:case` | `app_version`、現在の `test_suite_version_id`、`action` を指定。 `include` で一覧から追加、`exclude` で除外、`edit` で `case` に変更後の定義を指定 |
 
 版付き実行の `app_version` は作成後に変更できません。
@@ -121,6 +121,8 @@ curl http://127.0.0.1:3000/api/apps/1/cases/by-key/LOGIN-001
 
 - 更新可能: `finished_at`、`runner_name`、`executed_by`、`app_version`、`device_name`、`android_version`、`notes`、`summary`
 - アプリ・実行方法・開始日時・対象ケースは変更できない。
+- `android_version` は空か半角数字（`15`、`8.1` など）に限定（違反は400）。実行回の作成とCSVインポートも同じ。
+  この制限より前に登録された値は、変更しなければそのまま送れる。
 - `finished_at` は開始日時以降に限定（違反は400）。存在しない実行回は404。
 - 項目を1つも指定しない場合は400。実行回の更新履歴は現時点では記録しない。
 
@@ -180,6 +182,7 @@ curl -F file=@runs.csv 'http://127.0.0.1:3000/api/apps/1/runs/import?tz=Asia/Tok
 
 テスト項目:
 
+- `app_version` を指定すると、その版のテスト一式だけを変更する。アプリに未登録のケースは新規登録したうえで版に追加する。版の項目は `is_active=false` にできない（行のエラーになる）。
 - `case_key` で照合し、なければ作成。必須列は `case_key,title,steps,expected_result,test_type`。
   任意列（`category,precondition,sort_order,is_active`）がない場合は既存値（新規は既定値）を使う。`updated_at` は出力専用。
 
@@ -189,7 +192,7 @@ curl -F file=@runs.csv 'http://127.0.0.1:3000/api/apps/1/runs/import?tz=Asia/Tok
 - 実行回の列（`run_type,started_at,finished_at,runner_name,executed_by,app_version,device_name,android_version,run_notes,run_summary`）は
   同じ実行回の行で同じ値にする。既存の実行回では `run_type`・`started_at` は変更不可、空の `finished_at` は現在値を維持。
   実行回の列の差分は、その実行回の最初の行に表示する。
-- 既存の実行回に含まれないケースはエラー。新しい実行回では、アプリ版の登録がある場合は指定した版に含まれるケースとその確定済み定義を使用する。アプリ版の登録がない場合は、取り込み時点で有効なケースとその定義を使用する。
+- 既存の実行回に含まれないケースはエラー。新しい実行回では、アプリバージョンの登録がある場合は指定した版に含まれるケースとその確定済み定義を使用する。アプリバージョンの登録がない場合は、取り込み時点で有効なケースとその定義を使用する。
 - `from`/`to` は `tz` における開始日（両端を含む）、`run_ids` はカンマ区切り。`case_title`・`attachment_count`・`result_updated_at` は出力専用。
 
 ## 冪等性キー（Idempotency-Key）

@@ -12,6 +12,10 @@ type Field = {
   type?: string;
   required?: boolean;
   options?: [string, string][];
+  pattern?: string;
+  // Shown by the browser when the value does not match pattern.
+  hint?: string;
+  inputMode?: "decimal";
 };
 const statuses: Record<string, string> = {
   not_run: "未実施",
@@ -222,12 +226,15 @@ async function downloadCSV(path: string) {
 function ImportDialog({
   kind,
   appID,
+  versionName,
   onClose,
   onApplied,
   onBusyChange,
 }: {
   kind: ImportKind;
   appID: number;
+  /** Set to import into one app version. */
+  versionName?: string;
   onClose: () => void;
   onApplied: () => Promise<void>;
   onBusyChange: (busy: boolean) => void;
@@ -247,6 +254,7 @@ function ImportDialog({
       form.append("file", file);
       const query = new URLSearchParams({ tz: browserTZ });
       if (dryRun) query.set("dry_run", "true");
+      if (versionName) query.set("app_version", versionName);
       const r = await fetch(`/api/apps/${appID}/${kind}/import?${query}`, {
         method: "POST",
         body: form,
@@ -277,7 +285,10 @@ function ImportDialog({
         aria-labelledby="import-title"
         className="dialog wide"
       >
-        <h2 id="import-title">{importLabels[kind]}のインポート</h2>
+        <h2 id="import-title">
+          {versionName && `${versionName} の`}
+          {importLabels[kind]}のインポート
+        </h2>
         <p className="muted">
           UTF-8のCSVのみ取り込めます（Excelでは「CSV
           UTF-8（コンマ区切り）」で保存）。日時はこのブラウザーのタイムゾーン（
@@ -518,20 +529,18 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       test_suite_version_id: number;
       cases: Row[];
     } | null>(null),
-    [suiteError, SuiteError] = useState("");
+    [suiteError, SuiteError] = useState(""),
+    [suiteReload, SuiteReload] = useState(0);
   const version = versions.find((v) => v.id === selectedVersionID);
   const listedSuiteID = version?.test_suite_version_id;
   const versionName = version?.version;
   const selectedSuite =
-    suite?.appID === appID &&
-    suite.versionName === versionName &&
-    suite.listedSuiteID === listedSuiteID
-      ? suite
-      : null;
+    suite?.appID === appID && suite.versionName === versionName ? suite : null;
+  // While the list reloads after a change, the previous one stays visible but cannot be edited.
+  const suiteStale = selectedSuite?.listedSuiteID !== listedSuiteID;
   const suiteID = selectedSuite?.test_suite_version_id;
   const versionCases = selectedSuite?.cases;
   useEffect(() => {
-    Suite(null);
     SuiteError("");
     if (!appID || !versionName) return;
     let current = true;
@@ -539,7 +548,10 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       `/apps/${appID}/version-cases?app_version=${encodeURIComponent(versionName)}`,
     )
       .then((data) => {
-        if (current) Suite({ ...data, appID, versionName, listedSuiteID });
+        if (!current) return;
+        // An API older than this screen does not return recent_results.
+        const cases = data.cases.map((c: Row) => ({ recent_results: [], ...c }));
+        Suite({ ...data, cases, appID, versionName, listedSuiteID });
       })
       .catch((e: Error) => {
         if (current) SuiteError(e.message);
@@ -547,7 +559,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
     return () => {
       current = false;
     };
-  }, [appID, versionName, listedSuiteID]);
+  }, [appID, versionName, listedSuiteID, suiteReload]);
   const admin = user.role === "admin";
   const [search, Search] = useState(""),
     [status, Status] = useState(""),
@@ -677,6 +689,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
   async function refreshVersions(id = appID) {
     const rows: Row[] = await api(`/apps/${id}/versions`);
     Versions(rows);
+    SuiteReload((n) => n + 1);
     SelectVersion((previous) =>
       rows.some((v) => v.id === previous) ? previous : rows[0]?.id || 0,
     );
@@ -745,7 +758,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
   }
   function registerVersion() {
     Modal({
-      title: "アプリ版を登録",
+      title: "アプリバージョンを登録",
       fields: [
         field("version", "アプリバージョン（例 v3.1）", "", true),
         {
@@ -759,7 +772,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                   v.version,
                 ]),
               ]
-            : [["catalog", "現在有効なテスト一覧を使う"]],
+            : [["catalog", "現在のテスト一覧を使う"]],
         },
       ],
       submit: async (v) => {
@@ -770,7 +783,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
         });
         await refreshVersions();
         SelectVersion(saved.id);
-        Tab("versions");
+        Tab("cases");
       },
     });
   }
@@ -797,7 +810,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       fields: [
         {
           key: "case_id",
-          label: "テスト一覧の項目",
+          label: "登録済みのテスト項目",
           required: true,
           options: [
             ["", "選択してください"],
@@ -822,14 +835,15 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
     });
   }
   function editCase(c?: Row, forVersion = false) {
+    const editVersion = forVersion && !!c;
     Modal({
       title: forVersion
-        ? `${versionName} のテスト項目を編集`
+        ? `${versionName} ${c ? "のテスト項目を編集" : "にテスト項目を追加"}`
         : c
           ? "テスト項目を編集"
           : "テスト項目を追加",
       fields: [
-        ...(forVersion
+        ...(editVersion
           ? []
           : [field("case_key", "識別子（アプリ内で一意）", c?.case_key, true)]),
         field("category", "カテゴリ", c?.category),
@@ -849,14 +863,14 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
           value: c?.test_type || "manual",
           options: [...methods, ["both", "手動・自動"]],
         },
-        ...(forVersion ? [] : [field("reason", "編集理由")]),
+        ...(editVersion ? [] : [field("reason", "編集理由")]),
       ],
       submit: async (v) => {
         if (forVersion && c) {
           await changeVersionCase(c.id, "edit", v);
           return;
         }
-        await api(
+        const saved = await api(
           c ? `/cases/${c.id}` : `/apps/${appID}/cases`,
           c ? "PUT" : "POST",
           {
@@ -865,6 +879,16 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
             is_active: c?.is_active ?? true,
           },
         );
+        if (forVersion) {
+          try {
+            await changeVersionCase(saved.id, "include");
+          } catch (e) {
+            await refresh();
+            throw Error(
+              `テスト項目は登録しましたが、${versionName} に追加できませんでした。「登録済みの項目から追加」で追加してください（${(e as Error).message}）`,
+            );
+          }
+        }
         await refresh();
       },
     });
@@ -874,6 +898,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       ? {
           key: "app_version",
           label: "アプリのバージョン",
+          value: tab === "cases" ? versionName : "",
           required: true,
           options: [
             ["", "選択してください"],
@@ -895,7 +920,12 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
         field("runner_name", "実行ツール（Maestro など）"),
         ...(!source ? [versionField] : []),
         field("device_name", "端末名"),
-        field("android_version", "Android版"),
+        {
+          ...field("android_version", "Androidバージョン"),
+          pattern: "[0-9]+([.][0-9]+)*",
+          hint: "半角数字で入力してください（例：15、8.1）",
+          inputMode: "decimal",
+        },
         field("executed_by", "実行者", user.display_name),
         field(
           "started_at",
@@ -955,9 +985,12 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
       resultID: kind === "results" ? id : undefined,
     });
   }
-  const visible = cases.filter(
+  const listed = version ? versionCases || [] : cases,
+    // The run history covers every version, so its totals use every registered case.
+    counted = tab === "cases" && version ? listed : active;
+  const visible = listed.filter(
     (c) =>
-      (inactive || c.is_active) &&
+      (version || inactive || c.is_active) &&
       `${c.case_key} ${c.title} ${c.category}`
         .toLowerCase()
         .includes(search.toLowerCase()) &&
@@ -982,7 +1015,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
   );
   const casePage = usePaged(
       visible,
-      [appID, search, status, method, inactive].join("|"),
+      [appID, selectedVersionID, search, status, method, inactive].join("|"),
     ),
     runPage = usePaged(
       shownRuns,
@@ -1021,7 +1054,8 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
             className={tab === "cases" ? "selected" : ""}
             onClick={() => Tab("cases")}
           >
-            ▤ テスト一覧 <span>{active.length}</span>
+            ▤ テスト一覧{" "}
+            <span>{version ? (versionCases?.length ?? "…") : active.length}</span>
           </button>
           <button
             className={tab === "runs" ? "selected" : ""}
@@ -1112,9 +1146,6 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                     <button disabled={busy} onClick={() => editApp(current)}>
                       アプリ情報を編集
                     </button>
-                    <button disabled={busy} onClick={() => Tab("versions")}>
-                      アプリ版
-                    </button>
                     <button
                       className="primary"
                       disabled={busy || (!versions.length && !active.length)}
@@ -1132,104 +1163,49 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                     左の「アプリを追加」から、テスト対象のアプリを登録できます。
                   </p>
                 </div>
-              ) : tab === "versions" ? (
-                <>
-                  <div className="section-title">
-                    <h2>アプリ版</h2>
-                    <button
-                      className="primary"
-                      disabled={busy}
-                      onClick={registerVersion}
-                    >
-                      ＋ アプリ版を登録
-                    </button>
-                  </div>
-                  {versions.length > 0 && (
-                    <>
-                      <label>
-                        アプリバージョン
-                        <select
-                          value={selectedVersionID}
-                          onChange={(e) =>
-                            SelectVersion(Number(e.target.value))
-                          }
-                        >
-                          {versions.map((v) => (
-                            <option value={v.id} key={v.id}>
-                              {v.version}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      {versionCases && (
-                        <>
-                          <div className="section-title">
-                            <h3>テスト項目（{versionCases.length}件）</h3>
-                            <button
-                              disabled={
-                                busy ||
-                                !active.some(
-                                  (c) =>
-                                    !versionCases.some(
-                                      (item) => item.id === c.id,
-                                    ),
-                                )
-                              }
-                              onClick={includeVersionCase}
-                            >
-                              テスト一覧から追加
-                            </button>
-                          </div>
-                          <table>
-                            <thead>
-                              <tr>
-                                <th>識別子</th>
-                                <th>テスト項目</th>
-                                <th>操作</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {versionCases.map((c) => (
-                                <tr key={c.id}>
-                                  <td>{c.case_key}</td>
-                                  <td>{c.title}</td>
-                                  <td>
-                                    <button
-                                      disabled={busy}
-                                      onClick={() => editCase(c, true)}
-                                    >
-                                      編集
-                                    </button>{" "}
-                                    <button
-                                      disabled={busy}
-                                      onClick={() => excludeVersionCase(c)}
-                                    >
-                                      除外
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </>
-                      )}
-                      {suiteError && (
-                        <p role="alert" className="error">
-                          {suiteError}
-                        </p>
-                      )}
-                    </>
-                  )}
-                </>
               ) : (
                 <>
+                  {tab === "cases" && (
+                    <div className="version-bar">
+                      {versions.length > 0 ? (
+                        <label>
+                          アプリバージョン
+                          <select
+                            value={selectedVersionID}
+                            onChange={(e) =>
+                              SelectVersion(Number(e.target.value))
+                            }
+                          >
+                            {versions.map((v) => (
+                              <option value={v.id} key={v.id}>
+                                {v.version}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : (
+                        <p className="muted">
+                          アプリバージョンを登録すると、バージョンごとにテストを確認・調整できます。
+                        </p>
+                      )}
+                      <button
+                        disabled={busy || (!versions.length && !active.length)}
+                        onClick={registerVersion}
+                      >
+                        ＋ アプリバージョンを登録
+                      </button>
+                    </div>
+                  )}
+                  {tab === "runs" && versions.length > 0 && (
+                    <p className="muted">全バージョンを通した最新の結果</p>
+                  )}
                   <div className="stats">
                     {Object.entries(statuses).map(([k, v]) => (
                       <div className={"stat " + k} key={k}>
                         <span>{v}</span>
                         <strong>
                           {
-                            active.filter(
+                            counted.filter(
                               (c) =>
                                 (c.recent_results[0]?.status || "not_run") ===
                                 k,
@@ -1243,10 +1219,18 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                   </div>
                   <div className="section-title">
                     <div>
-                      <h2>{tab === "cases" ? "テスト一覧" : "実行履歴"}</h2>
+                      <h2>
+                        {tab === "runs"
+                          ? "実行履歴"
+                          : version
+                            ? `${versionName} のテスト一覧`
+                            : "テスト一覧"}
+                      </h2>
                       <p className="muted">
                         {tab === "cases"
-                          ? "各項目の直近2回の結果を比較できます。"
+                          ? version
+                            ? "このバージョンでの直近2回の結果を比較できます。編集・除外は、ほかのバージョンに影響しません。"
+                            : "各項目の直近2回の結果を比較できます。"
                           : "実行回を選んで、結果・端末情報・添付を確認できます。"}
                       </p>
                     </div>
@@ -1256,9 +1240,10 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                         onClick={() =>
                           void act(() => {
                             const q = new URLSearchParams({ tz: browserTZ });
-                            if (tab === "cases")
+                            if (tab === "cases") {
                               q.set("include_inactive", String(inactive));
-                            else if (date) {
+                              if (versionName) q.set("app_version", versionName);
+                            } else if (date) {
                               q.set("from", date);
                               q.set("to", date);
                             }
@@ -1278,7 +1263,29 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                       >
                         インポート
                       </button>
-                      {tab === "cases" && (
+                      {tab === "cases" && version && (
+                        <>
+                          <button
+                            disabled={
+                              busy ||
+                              suiteStale ||
+                              !active.some(
+                                (c) => !listed.some((item) => item.id === c.id),
+                              )
+                            }
+                            onClick={includeVersionCase}
+                          >
+                            登録済みの項目から追加
+                          </button>
+                          <button
+                            disabled={busy || suiteStale}
+                            onClick={() => editCase(undefined, true)}
+                          >
+                            ＋ テスト項目を追加
+                          </button>
+                        </>
+                      )}
+                      {tab === "cases" && !version && (
                         <button disabled={busy} onClick={() => editCase()}>
                           ＋ テスト項目を追加
                         </button>
@@ -1287,6 +1294,11 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                   </div>
                   {tab === "cases" ? (
                     <>
+                      {version && suiteError && (
+                        <p role="alert" className="error">
+                          {suiteError}
+                        </p>
+                      )}
                       <div className="filters">
                         <input
                           aria-label="テスト項目を検索"
@@ -1318,14 +1330,16 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                             </option>
                           ))}
                         </select>
-                        <label className="check">
-                          <input
-                            type="checkbox"
-                            checked={inactive}
-                            onChange={(e) => Inactive(e.target.checked)}
-                          />
-                          無効な項目も表示
-                        </label>
+                        {!version && (
+                          <label className="check">
+                            <input
+                              type="checkbox"
+                              checked={inactive}
+                              onChange={(e) => Inactive(e.target.checked)}
+                            />
+                            無効な項目も表示
+                          </label>
+                        )}
                       </div>
                       <div className="table-wrap" id="case-list">
                         <table>
@@ -1343,12 +1357,12 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                             {casePage.rows.map((c) => (
                               <tr
                                 key={c.id}
-                                className={!c.is_active ? "inactive" : ""}
+                                className={!version && !c.is_active ? "inactive" : ""}
                               >
                                 <td>
                                   <small className="case-key">
                                     {c.case_key}
-                                    {!c.is_active ? " · 無効" : ""}
+                                    {!version && !c.is_active ? " · 無効" : ""}
                                   </small>
                                   <button
                                     className="text title"
@@ -1408,40 +1422,59 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                                 ))}
                                 <td>
                                   <div className="row-actions">
-                                    <button onClick={() => editCase(c)}>
-                                      編集
-                                    </button>
-                                    <button
-                                      onClick={() =>
-                                        void act(() =>
-                                          showHistory("cases", c.id, c.title),
-                                        )
-                                      }
-                                    >
-                                      履歴
-                                    </button>
-                                    <button
-                                      onClick={() =>
-                                        Modal({
-                                          title: c.is_active
-                                            ? "テスト項目を無効化"
-                                            : "テスト項目を有効化",
-                                          fields: [
-                                            field("reason", "理由"),
-                                          ],
-                                          submit: async (v) => {
-                                            await api(`/cases/${c.id}`, "PUT", {
-                                              ...casePayload(c),
-                                              ...v,
-                                              is_active: !c.is_active,
-                                            });
-                                            await refresh();
-                                          },
-                                        })
-                                      }
-                                    >
-                                      {c.is_active ? "無効化" : "有効化"}
-                                    </button>
+                                    {version ? (
+                                      <>
+                                        <button
+                                          disabled={busy || suiteStale}
+                                          onClick={() => editCase(c, true)}
+                                        >
+                                          編集
+                                        </button>
+                                        <button
+                                          disabled={busy || suiteStale}
+                                          onClick={() => excludeVersionCase(c)}
+                                        >
+                                          除外
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <button onClick={() => editCase(c)}>
+                                          編集
+                                        </button>
+                                        <button
+                                          onClick={() =>
+                                            void act(() =>
+                                              showHistory("cases", c.id, c.title),
+                                            )
+                                          }
+                                        >
+                                          履歴
+                                        </button>
+                                        <button
+                                          onClick={() =>
+                                            Modal({
+                                              title: c.is_active
+                                                ? "テスト項目を無効化"
+                                                : "テスト項目を有効化",
+                                              fields: [
+                                                field("reason", "理由"),
+                                              ],
+                                              submit: async (v) => {
+                                                await api(`/cases/${c.id}`, "PUT", {
+                                                  ...casePayload(c),
+                                                  ...v,
+                                                  is_active: !c.is_active,
+                                                });
+                                                await refresh();
+                                              },
+                                            })
+                                          }
+                                        >
+                                          {c.is_active ? "無効化" : "有効化"}
+                                        </button>
+                                      </>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -1451,9 +1484,13 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                         {!visible.length && (
                           <div className="empty">
                             <h3>
-                              {cases.length
-                                ? "該当する項目がありません"
-                                : "テスト項目はまだありません"}
+                              {version && !versionCases
+                                ? suiteError
+                                  ? "テスト項目を取得できませんでした"
+                                  : "読み込み中…"
+                                : listed.length
+                                  ? "該当する項目がありません"
+                                  : "テスト項目はまだありません"}
                             </h3>
                             <p>
                               テスト項目を追加すると、実行結果を記録できます。
@@ -1524,7 +1561,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                               <th>開始日時</th>
                               <th>実行者</th>
                               <th>端末 / Android</th>
-                              <th>アプリ版</th>
+                              <th>アプリバージョン</th>
                               <th className="num">項目数</th>
                             </tr>
                           </thead>
@@ -1738,7 +1775,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                     </>
                   )}
                   <footer>
-                    アクティブなテスト項目 {active.length} 件 · テスト実行{" "}
+                    アクティブなテスト項目 {counted.length} 件 · テスト実行{" "}
                     {runs.length} 回{" "}
                     <span>直近結果は実行開始日時の順で表示</span>
                   </footer>
@@ -1801,6 +1838,10 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
                       defaultValue={f.value}
                       type={f.type || "text"}
                       required={f.required}
+                      pattern={f.pattern}
+                      title={f.hint}
+                      placeholder={f.hint}
+                      inputMode={f.inputMode}
                     />
                   )}
                 </label>
@@ -1834,6 +1875,7 @@ function App({ user, onLogout }: { user: Row; onLogout: () => void }) {
           onBusyChange={ImportBusy}
           kind={importing}
           appID={appID}
+          versionName={importing === "cases" ? versionName : undefined}
           onClose={() => Importing(null)}
           onApplied={async () => {
             await refresh();

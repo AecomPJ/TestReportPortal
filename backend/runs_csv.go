@@ -555,6 +555,9 @@ func planRunUpdate(er *existingRun, row csvRow, loc *time.Location) (map[string]
 			if er.Versioned && col.db == "app_version" {
 				return nil, "版を指定して作成した実行の app_version は変更できません"
 			}
+			if col.db == "android_version" && !validAndroidVersion(v) {
+				return nil, androidVersionError + ": " + strconv.Quote(v)
+			}
 			changes[col.csv] = [2]string{er.text[col.db], v}
 			er.newText[col.db] = v
 			er.runChanged = true
@@ -591,6 +594,9 @@ func planNewRun(g *runGroup, first csvRow, loc *time.Location, cases map[string]
 	}
 	for _, col := range runTextColumns {
 		nr.text[col.db], _ = first.Get(col.csv)
+	}
+	if v := nr.text["android_version"]; !validAndroidVersion(v) {
+		return nil, androidVersionError + ": " + strconv.Quote(v)
 	}
 	seen := map[string]int{}
 	for _, row := range g.rows {
