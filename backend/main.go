@@ -146,6 +146,11 @@ func (s *server) routes(e *echo.Echo) {
 	e.PUT("/api/cases/:id", s.saveCase)
 	e.GET("/api/apps/:app/cases/by-key/:case_key", s.getCaseByKey)
 	e.PUT("/api/apps/:app/cases/by-key/:case_key", s.upsertCaseByKey)
+	e.GET("/api/apps/:app/versions", s.listAppVersions)
+	e.POST("/api/apps/:app/versions", s.registerAppVersion)
+	e.GET("/api/apps/:app/version-cases", s.listVersionCases)
+	e.POST("/api/apps/:app/version-cases/:case", s.changeVersionCase)
+
 	e.GET("/api/apps/:app/runs", func(c echo.Context) error {
 		app, err := id(c, "app")
 		if err != nil {
@@ -279,17 +284,19 @@ func (s *server) createRun(c echo.Context) error {
 		return err
 	}
 	var v struct {
-		RunType  string     `json:"run_type"`
-		Runner   string     `json:"runner_name"`
-		By       string     `json:"executed_by"`
-		Started  time.Time  `json:"started_at"`
-		Finished *time.Time `json:"finished_at"`
-		Version  string     `json:"app_version"`
-		Device   string     `json:"device_name"`
-		Android  string     `json:"android_version"`
-		Notes    string     `json:"notes"`
-		Summary  string     `json:"summary"`
-		Cases    []int64    `json:"case_ids"`
+		RunType     string     `json:"run_type"`
+		Runner      string     `json:"runner_name"`
+		By          string     `json:"executed_by"`
+		Started     time.Time  `json:"started_at"`
+		Finished    *time.Time `json:"finished_at"`
+		Version     string     `json:"app_version"`
+		Device      string     `json:"device_name"`
+		Android     string     `json:"android_version"`
+		Notes       string     `json:"notes"`
+		Summary     string     `json:"summary"`
+		Cases       []int64    `json:"case_ids"`
+		CaseKeys    []string   `json:"case_keys"`
+		SourceRunID *int64     `json:"source_run_id"`
 	}
 	if err = decode(c, &v); err != nil {
 		return err
@@ -303,8 +310,8 @@ func (s *server) createRun(c echo.Context) error {
 	if v.Finished != nil && v.Finished.Before(v.Started) {
 		return echo.NewHTTPError(400, "終了日時は開始日時以降にしてください")
 	}
-	if len(v.Cases) == 0 {
-		return echo.NewHTTPError(400, "テスト項目を1件以上選択してください")
+	if v.Cases != nil && v.CaseKeys != nil {
+		return echo.NewHTTPError(400, "case_ids と case_keys は同時に指定できません")
 	}
 	by := actor(c, v.By)
 	if strings.TrimSpace(v.By) == "" {
@@ -316,24 +323,35 @@ func (s *server) createRun(c echo.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	// Lock definitions while snapshotting. Any foreign, inactive or duplicate ID aborts the entire run.
-	seen := map[int64]bool{}
-	snapshots := []json.RawMessage{}
-	for _, key := range v.Cases {
-		if seen[key] {
-			return echo.NewHTTPError(400, "テスト項目が重複しています")
-		}
-		seen[key] = true
-		b, e := object(ctx, tx, "SELECT to_jsonb(t) FROM test_cases t WHERE id=$1 AND app_id=$2 AND is_active FOR SHARE", key, app)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return echo.NewHTTPError(400, "別アプリまたは無効なテスト項目が含まれています")
-		}
-		if e != nil {
-			return e
-		}
-		snapshots = append(snapshots, b)
+	// Serialize registration and suite publication with run creation for this app.
+	if err = lockApp(ctx, tx, app); err != nil {
+		return err
 	}
-	run, err := object(ctx, tx, `INSERT INTO test_runs(app_id,run_type,runner_name,executed_by,started_at,finished_at,app_version,device_name,android_version,notes,summary) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING to_jsonb(test_runs)`, app, v.RunType, v.Runner, v.By, v.Started, v.Finished, v.Version, v.Device, v.Android, v.Notes, v.Summary)
+	var version appVersion
+	var cases []runCase
+	if v.SourceRunID != nil {
+		if *v.SourceRunID <= 0 || v.Version != "" || v.Cases != nil || v.CaseKeys != nil {
+			return echo.NewHTTPError(400, "再実行には元の実行を指定してください")
+		}
+		version, cases, err = rerunCases(ctx, tx, app, *v.SourceRunID)
+	} else {
+		version, err = runAppVersion(ctx, tx, app, v.Version)
+		if err == nil {
+			cases, err = runCases(ctx, tx, app, version.SuiteID, v.Cases, v.CaseKeys)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	var versionID, suiteID *int64
+	if version.ID != 0 {
+		v.Version = version.Version
+		versionID, suiteID = &version.ID, &version.SuiteID
+	}
+	run, err := object(ctx, tx, `INSERT INTO test_runs(app_id,run_type,runner_name,executed_by,started_at,finished_at,
+		app_version,device_name,android_version,notes,summary,app_version_id,test_suite_version_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING to_jsonb(test_runs)`,
+		app, v.RunType, v.Runner, v.By, v.Started, v.Finished, v.Version, v.Device, v.Android, v.Notes, v.Summary, versionID, suiteID)
 	if err != nil {
 		return err
 	}
@@ -341,8 +359,8 @@ func (s *server) createRun(c echo.Context) error {
 		ID int64 `json:"id"`
 	}
 	json.Unmarshal(run, &row)
-	for i, key := range v.Cases {
-		b, e := object(ctx, tx, "INSERT INTO test_results(test_run_id,test_case_id,case_snapshot) VALUES($1,$2,$3) RETURNING to_jsonb(test_results)", row.ID, key, snapshots[i])
+	for _, item := range cases {
+		b, e := object(ctx, tx, "INSERT INTO test_results(test_run_id,test_case_id,case_snapshot) VALUES($1,$2,$3) RETURNING to_jsonb(test_results)", row.ID, item.ID, item.Snapshot)
 		if e != nil {
 			return e
 		}
@@ -360,7 +378,7 @@ func (s *server) createRun(c echo.Context) error {
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	note(c, "run_id", row.ID, "cases", len(v.Cases))
+	note(c, "run_id", row.ID, "cases", len(cases))
 	return c.JSONBlob(201, run)
 }
 func (s *server) saveResult(c echo.Context) error {

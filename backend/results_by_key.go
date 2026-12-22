@@ -35,7 +35,7 @@ func (s *server) resultIDByKey(c echo.Context) (int64, error) {
 		return 0, err
 	}
 	var result int64
-	err = s.db.QueryRow(ctx, "SELECT r.id FROM test_results r JOIN test_cases t ON t.id=r.test_case_id WHERE r.test_run_id=$1 AND t.case_key=$2", run, key).Scan(&result)
+	err = s.db.QueryRow(ctx, "SELECT r.id FROM test_results r JOIN test_cases t ON t.id=r.test_case_id JOIN test_runs run ON run.id=r.test_run_id WHERE r.test_run_id=$1 AND CASE WHEN run.test_suite_version_id IS NULL THEN t.case_key ELSE r.case_snapshot->>'case_key' END=$2", run, key).Scan(&result)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, echo.NewHTTPError(404, "この実行回にケース「"+key+"」は含まれていません")
 	}
